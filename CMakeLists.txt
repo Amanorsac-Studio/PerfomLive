@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(EzPlay VERSION 0.4.0)
+project(EzPlay VERSION 0.5.0)
 
 # Must be set BEFORE JUCE is added: FindWebView2 runs while JUCE's own targets
 # are being created, not when ours is. Windows only (the WEB tab's browser).
@@ -52,7 +52,7 @@ if (IOS)
         BACKGROUND_AUDIO_ENABLED TRUE
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "PerformLive plays your microphone or instrument through its LIVE tracks when you switch one on."
-        PLIST_TO_MERGE "<plist><dict><key>LSSupportsOpeningDocumentsInPlace</key><true/><key>ITSAppUsesNonExemptEncryption</key><false/></dict></plist>")
+        PLIST_TO_MERGE "<plist><dict><key>LSSupportsOpeningDocumentsInPlace</key><true/><key>ITSAppUsesNonExemptEncryption</key><false/><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.amanorsac.performlive.store</string><key>CFBundleURLSchemes</key><array><string>performlive</string></array></dict></array></dict></plist>")
 elseif (APPLE)
     # Hardened runtime is required for notarisation. LIVE 1-4 tracks open audio
     # inputs, so the hardened runtime needs the audio-input entitlement and
@@ -64,7 +64,7 @@ elseif (APPLE)
         HARDENED_RUNTIME_OPTIONS com.apple.security.device.audio-input
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "PerformLive plays your microphone or instrument through its LIVE tracks when you switch one on."
-        PLIST_TO_MERGE "<plist><dict><key>LSApplicationCategoryType</key><string>public.app-category.music</string><key>ITSAppUsesNonExemptEncryption</key><false/></dict></plist>")
+        PLIST_TO_MERGE "<plist><dict><key>LSApplicationCategoryType</key><string>public.app-category.music</string><key>ITSAppUsesNonExemptEncryption</key><false/><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.amanorsac.performlive.store</string><key>CFBundleURLSchemes</key><array><string>performlive</string></array></dict></array></dict></plist>")
 else()
     list(APPEND PERFORMLIVE_PLATFORM_ARGS
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/logo_icon.png"
@@ -200,6 +200,12 @@ if (MSVC)
     # "VCRUNTIME140.dll was not found" and concludes the app is broken.
     set_property(TARGET EzPlay PROPERTY
                  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+    # Stability audit: symbols for the Release build too, so a crash report's
+    # stack (Main.cpp's crash handler) names functions instead of addresses.
+    # The PDB stays beside the exe in the build folder; it is not installed.
+    target_compile_options(EzPlay PRIVATE $<$<CONFIG:Release>:/Zi>)
+    target_link_options(EzPlay PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 
 # Link the JUCE modules we need.

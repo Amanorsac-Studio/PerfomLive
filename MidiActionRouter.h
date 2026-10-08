@@ -24,6 +24,8 @@
 #include "ActionRegistry.h"
 #include <map>
 #include <optional>
+#include <atomic>
+#include <memory>
 
 namespace ezaction
 {
@@ -32,6 +34,7 @@ class MidiActionRouter : public juce::MidiInputCallback
 {
 public:
     explicit MidiActionRouter (ActionRegistry& registryToUse) : registry (registryToUse) {}
+    ~MidiActionRouter() override { aliveFlag->store (false); }   // a message already posted lands as a no-op
 
     void bindCcButton (int cc, ActionId action) { ccFaderBindings.erase (cc); ccButtonBindings[cc] = action; }
     void bindCcFader (int cc, std::function<void (float)> onValue) { ccButtonBindings.erase (cc); ccFaderBindings[cc] = std::move (onValue); }
@@ -54,8 +57,14 @@ public:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message) override
     {
         if (onRawMessage) onRawMessage (message);
+        // Stability audit: only what an action mapping can use hops to the
+        // message thread. MIDI clock (24 a beat), active sensing and
+        // aftertouch used to post a heap-allocated message each -- a flood
+        // that starved the UI -- and captured a raw `this`; the alive flag
+        // makes a message that lands after shutdown a no-op.
+        if (! (message.isNoteOnOrOff() || message.isController() || message.isProgramChange() || message.isPitchWheel())) return;
         const auto msg = message;   // copy -- safe to hop threads with
-        juce::MessageManager::callAsync ([this, msg] { processOnMessageThread (msg); });
+        juce::MessageManager::callAsync ([this, msg, alive = aliveFlag] { if (alive->load()) processOnMessageThread (msg); });
     }
 
     void handlePartialSysexMessage (juce::MidiInput*, const juce::uint8*, int, double) override {}
@@ -114,6 +123,7 @@ private:
     std::map<int, ActionId> ccButtonBindings;
     std::map<int, std::function<void (float)>> ccFaderBindings;
     std::map<int, ActionId> noteBindings;
+    std::shared_ptr<std::atomic<bool>> aliveFlag { std::make_shared<std::atomic<bool>> (true) };
 
     std::optional<ActionId> learnButtonTarget;
     std::function<void (float)> learnFaderTarget;

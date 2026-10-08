@@ -469,6 +469,8 @@ public:
         // host, so installing a plugin never resizes a buffer the audio
         // thread may be inside.
         scratch.setSize (kMaxChannels, juce::jmax (block, 64), false, true, true);
+        midi.ensureSize (8192);     // stability audit: never grown on the audio thread
+        dropped.ensureSize (1024);
         if (auto* p = live.load (std::memory_order_acquire))
         {
             p->releaseResources();
@@ -555,7 +557,7 @@ public:
         if (p == nullptr || n <= 0 || n > scratch.getNumSamples())
         {
             for (int i = 0; i < n; ++i) { outL[i] = 0.0f; outR[i] = 0.0f; }
-            if (p == nullptr) { juce::MidiBuffer drop; collector.removeNextBlockOfMessages (drop, juce::jmax (1, n)); }
+            if (p == nullptr) { dropped.clear(); collector.removeNextBlockOfMessages (dropped, juce::jmax (1, n)); }
             return;
         }
         midi.clear();
@@ -613,7 +615,7 @@ private:
     juce::PluginDescription description;
     juce::AudioPlayHead* playHead { nullptr };
     juce::MidiMessageCollector collector;
-    juce::MidiBuffer midi;
+    juce::MidiBuffer midi, dropped;   // both pre-sized in prepare()
     juce::AudioBuffer<float> scratch;
     double rate { 44100.0 };
     int block { 512 };

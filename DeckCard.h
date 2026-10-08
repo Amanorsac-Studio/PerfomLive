@@ -105,6 +105,14 @@ public:
         stored regardless of source length, so paint() cost is constant. */
     void setAudio (const std::vector<float>& samples)
     {
+        // Stability audit: the same buffer is handed over on every
+        // refreshSlotLabels() (dozens of call sites); scanning 14 M samples
+        // per card per call was a large part of the "lag". A buffer is the
+        // same buffer if its storage and length are: loads and tempo swaps
+        // always produce new storage.
+        if (hasAudio && samples.data() == peaksFrom && samples.size() == peaksFromSize) return;
+        peaksFrom = samples.data();
+        peaksFromSize = samples.size();
         peaksMin.assign (kPeakResolution, 0.0f);
         peaksMax.assign (kPeakResolution, 0.0f);
         hasAudio = ! samples.empty();
@@ -492,6 +500,8 @@ private:
     double       bpm { 0.0 };
 
     std::vector<float> peaksMin, peaksMax;
+    const float* peaksFrom { nullptr };   // which buffer the peaks describe (setAudio)
+    size_t peaksFromSize { 0 };
     bool   hasAudio { false };
     double pulsePhase { 0.0 };
     bool   held { false };

@@ -264,6 +264,16 @@ struct Layer
         regionLength = pendingRegionLength;
         pendingSwapReady.store (false, std::memory_order_release);
     }
+
+    // Message thread only, once the audio thread is provably past the swap
+    // (nothing pending): the buffers the swap displaced are freed. Without
+    // this every live tempo change kept the previous ~1 GB of a song alive.
+    void releaseDisplacedBuffers()
+    {
+        if (pendingSwapReady.load (std::memory_order_acquire)) return;
+        std::vector<float>().swap (pendingLeft);
+        std::vector<float>().swap (pendingRight);
+    }
 };
 
 // Milestone 5 (M5-T2): a deck plays either in a continuous loop (today's

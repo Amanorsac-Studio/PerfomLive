@@ -398,11 +398,19 @@ public:
         {
             auto& pk = peaks[(size_t) l];
             auto& rm = rms[(size_t) l];
+            const auto* samples = song >= 0 ? host.layerSamples (song, l) : nullptr;
+            // Stability audit: songChanged() is called on every section edit,
+            // song change and tempo landing; the full scan of 8 stems only
+            // runs when a lane's buffer is actually a different one.
+            const float* from = samples != nullptr ? samples->data() : nullptr;
+            const size_t fromSize = samples != nullptr ? samples->size() : 0;
+            if (from == peaksFrom[(size_t) l] && fromSize == peaksFromSize[(size_t) l] && pk.size() == (size_t) kPeakRes) continue;
+            peaksFrom[(size_t) l] = from;
+            peaksFromSize[(size_t) l] = fromSize;
             pk.assign (kPeakRes, 0.0f);
             rm.assign (kPeakRes, 0.0f);
             laneImages[(size_t) l] = juce::Image();
 
-            const auto* samples = song >= 0 ? host.layerSamples (song, l) : nullptr;
             hasAudio[(size_t) l] = samples != nullptr && ! samples->empty();
             if (! hasAudio[(size_t) l]) continue;
 
@@ -1026,6 +1034,8 @@ private:
 
     PlaybackHost& host;
     std::array<std::vector<float>, ezdeck::kNumLayers> peaks, rms;
+    std::array<const float*, ezdeck::kNumLayers> peaksFrom {};   // which buffer each lane's peaks describe
+    std::array<size_t, ezdeck::kNumLayers> peaksFromSize {};
     std::array<bool, ezdeck::kNumLayers> hasAudio {};
     std::array<juce::Image, ezdeck::kNumLayers> laneImages;
     // PX-B: the lanes actually drawn, in order. A song with four stems

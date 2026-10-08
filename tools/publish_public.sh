@@ -31,7 +31,8 @@ INCLUDE=(
   Importer.h KeyBindingMap.h Metronome.h MidiActionRouter.h Mixer.h OneShotVoice.h
   PlaybackView.h ProductPaths.h Session.h SignatureManager.h UiArt.h WarpIntegration.h
   BrowserTab.h DownloadManager.h CueDetect.h CueReview.h Guide.h InstrumentHost.h
-  SectionNameField.h SpeechCues.h SpeechCues_win.cpp StemImport.h StoreShowcase.h TouchSupport.h PluginManager.h
+  SectionNameField.h SpeechCues.h SpeechCues_win.cpp StemImport.h StoreShowcase.h TouchSupport.h
+  AmanorsacStore.h StorePanels.h PluginManager.h
   TempoDetect.h LoopTempo.h ClickEngine.h MetronomeSettings.h Stretch.h
   ChannelStrip/PerformProcessor.cpp ChannelStrip/PerformProcessor.h
   ChannelStrip/PerformEditor.cpp ChannelStrip/PerformEditor.h ChannelStrip/SOURCE.txt

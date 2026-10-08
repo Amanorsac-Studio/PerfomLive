@@ -91,6 +91,15 @@ Source: "{#StageDir}\README.txt";      DestDir: "{app}";       Components: app; 
 Source: "{#StageDir}\fonts\*";         DestDir: "{app}\fonts"; Components: app; Flags: ignoreversion
 Source: "{#StageDir}\art\*";           DestDir: "{app}\art";   Components: app; Flags: ignoreversion
 
+[Registry]
+; performlive://install/<id> -- "Open in PerformLive" on amanorsac.studio.
+; The app also registers this for the current user on every start; the
+; installer's copy covers the first launch from a link.
+Root: HKA; Subkey: "Software\Classes\performlive"; ValueType: string; ValueName: ""; ValueData: "URL:PerformLive"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\performlive"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\performlive\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\PerformLive.exe"",0"
+Root: HKA; Subkey: "Software\Classes\performlive\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PerformLive.exe"" ""%1"""
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\PerformLive.exe"
 Name: "{autodesktop}\{#AppName}";  Filename: "{app}\PerformLive.exe"; Tasks: desktopicon

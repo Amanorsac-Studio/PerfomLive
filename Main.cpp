@@ -60,6 +60,8 @@ static_assert (ezproject::ProjectSnapshot::kMixerChannels == ezdeck::kNumMixerCh
 #include "SpeechCues.h"     // hearing the words on a guide track
 #include "CueReview.h"      // checking those sections before they're applied
 #include "StoreShowcase.h"  // the STORE page's preview catalogue
+#include "AmanorsacStore.h" // the real store: accounts, installs, rentals, publishing (amanorsac.studio)
+#include "StorePanels.h"    // MY SONGS, the transfer window, the publish dialog
 #include "BrowserTab.h"
 #include "WarpIntegration.h"
 #include <algorithm>
@@ -68,6 +70,7 @@ static_assert (ezproject::ProjectSnapshot::kMixerChannels == ezdeck::kNumMixerCh
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <set>
 #include <optional>
 #include <vector>
 
@@ -3892,6 +3895,16 @@ public:
         repaint();
     }
 
+    /** Peaks that were worked out elsewhere (a worker reading the file in
+        blocks), so the card never needs the audio itself. */
+    void setPeaks (const std::vector<float>& mn, const std::vector<float>& mx)
+    {
+        hasAudio = (int) mn.size() == kPeakResolution && (int) mx.size() == kPeakResolution;
+        if (hasAudio) { peaksMin = mn; peaksMax = mx; }
+        else { peaksMin.assign (kPeakResolution, 0.0f); peaksMax.assign (kPeakResolution, 0.0f); }
+        repaint();
+    }
+
     void paint (juce::Graphics& g) override
     {
         if (mode == LayoutMode::list) { paintListRow (g); return; }
@@ -4138,7 +4151,9 @@ private:
         }
     }
 
+public:
     static constexpr int kPeakResolution = 320;   // matches DeckCard's own resolution
+private:
     static constexpr int kHoldMs         = 650;   // matches DeckCard/SceneButton's own hold pattern
 
     juce::String assetId, name, category, key;
@@ -4885,9 +4900,22 @@ private:
             tiles.push_back (card);
 
             const juce::String assetId = entryPtr->assetId;
-            auto loaded = getOrDecodeSamples (assetId);
-            card->setAudio (*loaded.samples);
-            if (loaded.sampleRate > 0.0) card->setDurationSeconds ((double) loaded.samples->size() / loaded.sampleRate);
+            // Stability audit: the whole file used to be decoded here, on the
+            // message thread, for every card on every refresh (a keystroke in
+            // the search box, a sort, the end of an import) -- gigabytes for a
+            // full library, and the reason the app froze on startup. The card
+            // now gets its waveform from a small peak cache, filled by a
+            // worker that reads the file in blocks and keeps none of it.
+            if (auto pk = peakCache.find (assetId); pk != peakCache.end())
+            {
+                card->setPeaks (pk->second.mn, pk->second.mx);
+                if (pk->second.seconds > 0.0) card->setDurationSeconds (pk->second.seconds);
+            }
+            else
+            {
+                card->setPeaks ({}, {});
+                requestPeaks (assetId);
+            }
             card->setAuditioning (isPreviewActive && isPreviewActive() && assetId == currentlyAuditioningAssetId);
 
             card->onTap  = [this, assetId]
@@ -4969,8 +4997,72 @@ private:
     // over the audio).
     double durationFor (const juce::String& assetId)
     {
-        auto loaded = getOrDecodeSamples (assetId);
-        return loaded.sampleRate > 0.0 ? (double) loaded.samples->size() / loaded.sampleRate : 0.0;
+        // from the peak cache, never a decode: an entry the worker hasn't
+        // reached yet sorts as unknown and settles when its peaks arrive
+        if (auto pk = peakCache.find (assetId); pk != peakCache.end()) return pk->second.seconds;
+        if (auto it = sampleCache.find (assetId); it != sampleCache.end() && it->second.sampleRate > 0.0)
+            return (double) it->second.samples->size() / it->second.sampleRate;
+        requestPeaks (assetId);
+        return 0.0;
+    }
+
+    //-- card waveforms, off the message thread --------------------------------
+    struct CardPeaks { std::vector<float> mn, mx; double seconds { 0.0 }; };
+    std::map<juce::String, CardPeaks> peakCache;
+    std::set<juce::String> peaksRequested;
+
+    /** Reads the file in blocks on the import worker and hands back 320
+        buckets of min/max plus the duration; the card that asked (if it is
+        still on screen) is updated when they arrive. */
+    void requestPeaks (const juce::String& assetId)
+    {
+        if (! peaksRequested.insert (assetId).second) return;
+        const auto file = libraryManager.resolve (assetId);
+        if (! file.existsAsFile()) return;
+        juce::Component::SafePointer<MySamplesTab> safe (this);
+        importPool.addJob ([safe, assetId, file]
+        {
+            auto result = std::make_shared<CardPeaks>();
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+            juce::String geometryReason;
+            if (reader != nullptr && eximport::readerGeometryIsSane (*reader, geometryReason) && reader->lengthInSamples > 0)
+            {
+                const juce::int64 len = reader->lengthInSamples;
+                result->seconds = reader->sampleRate > 0.0 ? (double) len / reader->sampleRate : 0.0;
+                result->mn.assign (LibrarySampleCard::kPeakResolution, 0.0f);
+                result->mx.assign (LibrarySampleCard::kPeakResolution, 0.0f);
+                juce::AudioBuffer<float> block (1, 65536);
+                for (int b = 0; b < LibrarySampleCard::kPeakResolution; ++b)
+                {
+                    const juce::int64 s0 = (juce::int64) ((double) b / LibrarySampleCard::kPeakResolution * (double) len);
+                    const juce::int64 s1 = (juce::int64) ((double) (b + 1) / LibrarySampleCard::kPeakResolution * (double) len);
+                    float mn = 0.0f, mx = 0.0f;
+                    for (juce::int64 pos = s0; pos < s1; pos += block.getNumSamples())
+                    {
+                        const int n = (int) juce::jmin ((juce::int64) block.getNumSamples(), s1 - pos);
+                        if (! reader->read (&block, 0, n, pos, true, false)) break;
+                        const float* p = block.getReadPointer (0);
+                        for (int i = 0; i < n; ++i) { if (p[i] < mn) mn = p[i]; if (p[i] > mx) mx = p[i]; }
+                    }
+                    result->mn[(size_t) b] = mn;
+                    result->mx[(size_t) b] = mx;
+                }
+            }
+            juce::MessageManager::callAsync ([safe, assetId, result]
+            {
+                if (safe == nullptr) return;
+                safe->peakCache[assetId] = *result;
+                safe->peaksRequested.erase (assetId);
+                for (auto* card : safe->cards)
+                    if (card->getAssetId() == assetId)
+                    {
+                        card->setPeaks (result->mn, result->mx);
+                        if (result->seconds > 0.0) card->setDurationSeconds (result->seconds);
+                    }
+            });
+        });
     }
 
     // §3: "Tap -> audition (play/stop preview, one at a time, globally
@@ -7380,7 +7472,9 @@ public:
     {
         formatManager.registerBasicFormats();
         session.setTempo (masterTempo);
+        const auto ctorT0 = juce::Time::getMillisecondCounter();
         loadCueBank();   // Guide.h: the spoken cue recordings, once
+        juce::Logger::writeToLog ("Startup: cues loaded at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
         for (auto& c : trackInput) c.store (-1, std::memory_order_relaxed);
         if (auto* settings = getAppSettings()) pluginLibrary.loadFrom (*settings);
         if (auto* settings = getAppSettings()) ezclick::loadSettings (*settings, clickParams, countInParams);
@@ -7389,6 +7483,7 @@ public:
         {
             strips[(size_t) i] = std::make_unique<amanorsac::perform::PerformProcessor>();
             strips[(size_t) i]->setPlayConfigDetails (2, 2, 48000.0, 512);
+            strips[(size_t) i]->setPlayHead (&hostPlayHead);   // tempo-synced delays follow the song, not a fixed 120 BPM
             stripOn[(size_t) i].store (false, std::memory_order_relaxed);
         }
 
@@ -7888,7 +7983,7 @@ public:
             // view like PERFORM/STORE, not a dock -- it IS the stage screen.
             { "PLAYBACK",    [] (SessionComponent* s) { s->activeNavIndex = kNavPlayback; s->refreshActiveView(); if (s->playbackView) s->playbackView->songChanged(); } },
             { "WEB",         [] (SessionComponent* s) { s->activeNavIndex = kNavBrowser; s->refreshActiveView(); } },
-            { "STORE",       [] (SessionComponent* s) { s->activeNavIndex = 4; s->refreshActiveView(); } },
+            { "STORE",       [] (SessionComponent* s) { s->activeNavIndex = 4; s->refreshActiveView(); s->refreshStore (false); } },
             // Phase 1.1 P2/P3: LIBRARY and MIXER are no longer mutually-
             // exclusive full-screen views -- they're docked panels sharing
             // ONE bottom dock slot (opening one closes the other, same as
@@ -8375,11 +8470,46 @@ public:
                                                                    ? juce::JUCEApplication::getInstance()->getApplicationVersion() : juce::String());
         storeView.addAndMakeVisible (*creatorsTab);
         storeShowcase = std::make_unique<ezstore::StoreShowcase>();
-        storeShowcase->onComingSoon   = [this] (const juce::String& what) { showToast (what + " -- coming soon"); };
+        // The store, in the app: the live catalogue, each song's page, and
+        // renting or buying with credits. Credits are bought on the website
+        // (card payments never go through an app store); spending them, and
+        // everything after, happens here.
         storeShowcase->onOpenCreators = [this] { showStorePage (StorePage::creators); };
+        storeShowcase->onSignIn       = [this] { showStorePage (StorePage::mySongs); };
+        storeShowcase->onBuyCredits   = [this] { juce::URL (juce::String (ezamano::kSiteUrl) + "/store/credits").launchInDefaultBrowser();
+                                                 showToast ("Buy credits on amanorsac.studio -- your balance updates when you come back"); };
+        storeShowcase->onRefresh      = [this] { refreshStore (true); };
+        storeShowcase->onInstall      = [this] (const juce::String& id) { installStoreVersion (id); };
+        storeShowcase->onOpenSong     = [this] (const juce::String& id) { openInstalledSong (id); };
+        storeShowcase->onFetchImage   = [this] (const juce::String& url, std::function<void (juce::Image)> cb) { storeClient.fetchImage (url, std::move (cb)); };
+        storeShowcase->onSpend        = [this] (const juce::String& id, bool rent) { spendStoreCredits (id, rent); };
         storeView.addAndMakeVisible (*storeShowcase);
         storeBackButton.onClick = [this] { showStorePage (StorePage::showcase); };
         storeView.addChildComponent (storeBackButton);
+        mySongsPanel = std::make_unique<ezamano::MySongsPanel> (storeClient);
+        mySongsPanel->onInstall = [this] (const juce::String& id) { installStoreVersion (id); };
+        mySongsPanel->onOpen    = [this] (const juce::String& id) { openInstalledSong (id); };
+        storeView.addChildComponent (*mySongsPanel);
+        storeAccountButton.setButtonText ("My songs");
+        storeAccountButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7c5cff));
+        storeAccountButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
+        storeAccountButton.onClick = [this] { showStorePage (StorePage::mySongs); };
+        storeView.addAndMakeVisible (storeAccountButton);
+        storeClient.addSessionListener ([safe = juce::Component::SafePointer<SessionComponent> (this)]
+        {
+            if (safe == nullptr) return;
+            safe->refreshStoreButtons();
+            safe->refreshStore (false);
+            if (safe->storeClient.isSignedIn() && safe->storePage == StorePage::mySongs && safe->pendingStoreInstall.isEmpty())
+                safe->showStorePage (StorePage::showcase);   // signed in from the store: back to where they were
+            if (safe->storeClient.isSignedIn() && safe->pendingStoreInstall.isNotEmpty())
+            {
+                const auto id = safe->pendingStoreInstall;
+                safe->pendingStoreInstall.clear();
+                safe->installStoreVersion (id);
+            }
+        });
+        refreshStoreButtons();
         showStorePage (StorePage::showcase);
 
         // PLAYBACK: the performance screen. It owns no state -- see
@@ -8397,6 +8527,7 @@ public:
         browserHolder.onFirstShow = [this] { createBrowserTab(); };
 
         refreshActiveView();   // establishes the initial PERFORM-visible/others-hidden state
+        juce::Logger::writeToLog ("Startup: window ready at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
 
         addAndMakeVisible (toast);
 
@@ -8407,7 +8538,9 @@ public:
         // special-cased branch).
         currentProjectFile = computeDefaultProjectFilePath();
         loadProjectFile();
+        juce::Logger::writeToLog ("Startup: project file at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
         refreshProjectMenu();
+        juce::Logger::writeToLog ("Startup: project menu at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
 
         // roadmap "Sprint 5: reliability" -- deferred so the recovery
         // prompt (an AlertWindow) never appears before the main window
@@ -8428,6 +8561,7 @@ public:
         // existed, by the same mouse-click handler) -- never a second,
         // parallel implementation for the same action.
         registerActions();
+        juce::Logger::writeToLog ("Startup: actions at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
 
         setWantsKeyboardFocus (true);
 
@@ -8447,14 +8581,27 @@ public:
                 if (want == 0 || m.getChannel() == 0 || m.getChannel() == want) s.addMidi (m);
             }
         };
-        for (auto& device : juce::MidiInput::getAvailableDevices())
+        juce::Logger::writeToLog ("Startup: MIDI devices at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
+        // Stability audit: opening every MIDI device took 1-3 s (some
+        // drivers are slow to answer), all before the window could show.
+        // It now happens right after the window is up; a controller is live
+        // within a second of launch, which nobody notices.
         {
-            if (auto midiIn = juce::MidiInput::openDevice (device.identifier, midiRouter.get()))
+            juce::Component::SafePointer<SessionComponent> safe (this);
+            juce::MessageManager::callAsync ([safe]
             {
-                midiIn->start();
-                openMidiDeviceNames.add (device.name);
-                openMidiInputs.push_back (std::move (midiIn));
-            }
+                if (safe == nullptr) return;
+                for (auto& device : juce::MidiInput::getAvailableDevices())
+                {
+                    if (auto midiIn = juce::MidiInput::openDevice (device.identifier, safe->midiRouter.get()))
+                    {
+                        midiIn->start();
+                        safe->openMidiDeviceNames.add (device.name);
+                        safe->openMidiInputs.push_back (std::move (midiIn));
+                    }
+                }
+                juce::Logger::writeToLog ("MIDI: " + juce::String (safe->openMidiInputs.size()) + " input(s) open");
+            });
         }
 
         // UI_SPEC_PERFORM.md steps 4/6: width kept at PX-001/step-7's 1310
@@ -8481,9 +8628,11 @@ public:
         std::unique_ptr<juce::XmlElement> savedAudioState;
         if (auto* settings = getAppSettings())
             savedAudioState = settings->getXmlValue ("audioDeviceState");
+        juce::Logger::writeToLog ("Startup: opening the audio device at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
         setAudioChannels (0, 2, savedAudioState.get());   // 0 in, >= 2 out; requestAllOutputChannels() widens it below
 
         requestAllOutputChannels();
+        juce::Logger::writeToLog ("Startup: audio device open at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
         saveAudioDeviceState();   // capture whatever we ended up with, so a fresh install remembers its first device too
 
         // ...and again whenever the audio device changes. Doing this only in
@@ -8524,6 +8673,14 @@ public:
         const int open      = device->getActiveInputChannels().countNumberOfSetBits();
         if (! wanted || available <= 0 || open >= available) return;
 
+        // Stability audit: a device that lists inputs it won't open (ASIO4ALL
+        // says 2, gives 0) put this in a loop -- the reopen fires the device
+        // change listener, which asks again, thousands of times a session,
+        // each reopen stalling the screen. One attempt per device, per ask.
+        const juce::String attempt = device->getName() + "|" + juce::String (available) + "|" + juce::String ((int) wanted);
+        if (attempt == lastInputAttempt) return;
+        lastInputAttempt = attempt;
+
         const juce::ScopedValueSetter<bool> guard (reconfiguringInputs, true);
         auto setup = deviceManager.getAudioDeviceSetup();
         setup.useDefaultInputChannels = false;
@@ -8561,6 +8718,7 @@ public:
             setTrackInstrument (t, std::nullopt);   // a track is one thing: an input or an instrument
         trackInput[(size_t) t].store (channel, std::memory_order_relaxed);
         trackStereo[(size_t) t].store (stereo, std::memory_order_relaxed);
+        lastInputAttempt.clear();   // the user asked: one fresh try on this device
         requestLiveInputChannels();
         if (channel >= 0) ensureChannelAudible (ezdeck::kNumLayers + t);
         refreshTrackSourceLabels();
@@ -9004,6 +9162,12 @@ public:
         if (available <= 2 || open >= available)
             return;
 
+        // same one-attempt rule as requestLiveInputChannels(): a device that
+        // won't open every output it lists must not be reopened forever
+        const juce::String attempt = device->getName() + "|" + juce::String (available);
+        if (attempt == lastOutputAttempt) return;
+        lastOutputAttempt = attempt;
+
         const juce::ScopedValueSetter<bool> guard (reconfiguringOutputs, true);
 
         auto setup = deviceManager.getAudioDeviceSetup();
@@ -9137,7 +9301,45 @@ public:
     // exactly when renderPerTab() is being called every block.
     bool canMutateDeckState (int deckIdx) const
     {
-        return (! session.isDeckAudible (deckIdx)) || (! transportRunning.load());
+        if (! transportRunning.load()) return ! deckIsBeingPreviewed (deckIdx);
+        // Stability audit: a deck queued for the next bar, or the far side of
+        // a crossfade, is about to be read by the audio thread -- it counts
+        // as audible here even though isDeckAudible() says not yet.
+        if (session.isDeckAudible (deckIdx) || session.queuedDeck() == deckIdx) return false;
+        return ! deckIsBeingPreviewed (deckIdx);
+    }
+
+    /** The layer-preview voice reads a raw Layer*, so its deck is off limits while it plays. */
+    bool deckIsBeingPreviewed (int deckIdx) const
+    {
+        if (! preview.active.load (std::memory_order_relaxed)) return false;
+        const auto* layer = preview.layer;
+        if (layer == nullptr || deckIdx < 0 || deckIdx >= kNumDecks) return false;
+        const auto& layers = session.decks[(size_t) deckIdx].layers;
+        return layer >= &layers[0] && layer <= &layers[layers.size() - 1];
+    }
+
+    /** Stops the transport and every pad, then waits (briefly) until the
+        audio thread has rendered a block in that state, so buffers can be
+        replaced or freed without a render reading them. */
+    void stopEverythingAndWaitForAudio()
+    {
+        transportRunning = false;
+        preview.active = false;
+        for (auto& v : padBank.voices) v.requestStop();
+        for (auto& v : fxBank.voices) v.requestStop();
+        waitForAudioThread (2, 80);
+    }
+
+    void waitForAudioThread (uint32_t blocks, int timeoutMs)
+    {
+        const auto at = audioBlocksRendered.load (std::memory_order_acquire);
+        const auto until = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+        while (audioBlocksRendered.load (std::memory_order_acquire) - at < blocks)
+        {
+            if (juce::Time::getMillisecondCounter() > until) return;   // the device isn't running: nothing is reading
+            juce::Thread::sleep (1);
+        }
     }
 
     // Phase 1.1 P1: read-only mirror of transportRunning -- lets the Play/Stop
@@ -9640,10 +9842,22 @@ public:
         return juce::String (totalSeconds / 60) + ":" + (totalSeconds % 60 < 10 ? "0" : "") + juce::String (totalSeconds % 60);
     }
 
+    /** A pad or FX voice must be silent before its clip is swapped or freed:
+        the audio thread reads the vectors directly. Waits for the click-free
+        stop to finish (a few ms), never longer than a heartbeat. */
+    void quietVoiceForEditing (ezdeck::OneShotVoice& voice)
+    {
+        if (! voice.isActive()) return;
+        voice.requestStop();
+        const auto until = juce::Time::getMillisecondCounter() + 120;
+        while (voice.isActive() && juce::Time::getMillisecondCounter() < until) juce::Thread::sleep (1);
+    }
+
     void loadVoiceClip (ezdeck::VoiceBank<12>& bank, VoiceBankPanel& panel, std::array<juce::String, 12>& filePaths,
                         ezaction::ActionId action, int idx, const juce::File& file)
     {
         auto& voice = bank.voices[(size_t) idx];
+        quietVoiceForEditing (voice);   // stability audit: Replace / drop / project-load swapped a playing pad's buffer
         panel.setSlotBoundKey (idx, keyForAction (action));
 
         if (! file.existsAsFile())
@@ -9652,48 +9866,21 @@ public:
             return;
         }
 
-        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-        if (reader == nullptr)
+        // Stability audit: read on a worker when the load was prepared
+        // (project open), else here -- one pad is a small read.
+        DecodedAudio decoded = takeDecoded (file, false);
+        if (! decoded.ok())
         {
             panel.setSlotEmpty (idx);
+            if (decoded.error.isNotEmpty() && ! decoded.error.startsWith ("could not open")) showToast (file.getFileName() + ": " + decoded.error);
             return;
         }
-        // SECURITY: validate the declared geometry before any cast or
-        // allocation (eximport::readerGeometryIsSane's own comment explains
-        // what a hostile header does otherwise).
+        const int lengthSamples = decoded.lengthSamples;
+        const double fileSampleRate = decoded.sampleRate;
+        const bool stereo = decoded.numChannels > 1;
+        std::vector<float>& newL = decoded.left;
+        std::vector<float>& newR = decoded.right;
         {
-            juce::String reason;
-            if (! eximport::readerGeometryIsSane (*reader, reason))
-            {
-                panel.setSlotEmpty (idx);
-                showToast (file.getFileName() + ": " + reason);
-                return;
-            }
-        }
-
-        const int lengthSamples = (int) reader->lengthInSamples;
-
-        // PX-A. This used to decode into a full-length scratch buffer and then
-        // COPY it into the voice, so loading a pad briefly held the whole file
-        // twice. Measured on a single 105 MB pad: 384 MB resident against a
-        // 517 MB peak -- that 133 MB gap was this copy.
-        //
-        // The reader now writes straight into the vectors that become the
-        // voice, and they are swapped in below: one allocation, no copy.
-        //
-        // Mutating the voice directly is safe here for the same reason the old
-        // assign() was -- every caller has already stopped this slot. A
-        // zero-length file is rejected first, because vector::data() would be
-        // null and AudioBuffer requires a real pointer.
-        if (lengthSamples <= 0) return;
-        const bool stereo = reader->numChannels > 1;
-        std::vector<float> newL, newR;
-        newL.resize ((size_t) lengthSamples);
-        if (stereo) newR.resize ((size_t) lengthSamples);
-        {
-            float* chans[2] { newL.data(), stereo ? newR.data() : nullptr };
-            juce::AudioBuffer<float> dest (chans, stereo ? 2 : 1, lengthSamples);
-            reader->read (&dest, 0, lengthSamples, 0, true, stereo);
         }
 
         voice.left.swap (newL);
@@ -9713,10 +9900,10 @@ public:
         // voice the FILE's rate so render() converts to the device rate
         // (see OneShotVoice::setFileSampleRate). Decks got the same fix in
         // round 4; pads never had any conversion at all.
-        voice.setFileSampleRate (reader->sampleRate);
+        voice.setFileSampleRate (fileSampleRate);
         filePaths[(size_t) idx] = file.getFullPathName();
 
-        const double durationSeconds = reader->sampleRate > 0.0 ? (double) lengthSamples / reader->sampleRate : 0.0;
+        const double durationSeconds = fileSampleRate > 0.0 ? (double) lengthSamples / fileSampleRate : 0.0;
         panel.setSlotLoaded (idx, displayFileName (file.getFileNameWithoutExtension()), formatDuration (durationSeconds));
     }
 
@@ -9758,7 +9945,10 @@ public:
         auto& colourArgb    = isPad ? padColourArgb : fxColourArgb;
 
         auto& v = bank.voices[(size_t) idx];
-        v.left.clear(); v.right.clear(); v.loaded = false;
+        quietVoiceForEditing (v);
+        v.loaded = false;
+        std::vector<float>().swap (v.left);
+        std::vector<float>().swap (v.right);
         v.setFileSampleRate (0.0);   // back to 1:1 until the next load
         filePaths[(size_t) idx].clear();
         nameOverride[(size_t) idx].clear();
@@ -10445,6 +10635,8 @@ public:
         refreshSlotLabels();
         rebuildGuideSchedule();   // the loaded setlist song's click and cues, before Play is ever pressed
         resetUndoHistory();       // a project just opened: nothing before it to undo
+        enforceStoreLicences();   // a rented song whose time is up does not come back
+        refreshStoreManifests();
     }
 
     //== undo / redo for PERFORM and PLAYBACK =====================================
@@ -10755,7 +10947,12 @@ public:
             }
         }
         const bool loaded = ezproject::loadFromFile (sourceFile, snap);
-        if (loaded) applySnapshot (snap);
+        juce::Logger::writeToLog ("Project file: " + sourceFile.getFullPathName());
+        // Stability audit: the window used to stay blank for as long as the
+        // project's audio took to read (about 20 s for a gigabyte); the read
+        // now happens on a worker with a progress window, the app is alive
+        // meanwhile, and the project lands when the files are in.
+        if (loaded) prepareSnapshot (snap, [this] { juce::Logger::writeToLog ("Project audio loaded"); });
         // no file, or it failed to parse/version-match -- the hardcoded
         // defaults already loaded earlier in the constructor stand
         // unchanged, exactly as every prior milestone's behavior was.
@@ -10786,6 +10983,10 @@ public:
     // rather than re-deriving what "empty" means a third time.
     void resetSessionToBlank()
     {
+        // Stability audit: New / Open / Close used to free the playing deck's
+        // buffers and the pads' clips FIRST and stop the transport last.
+        stopEverythingAndWaitForAudio();
+        session.switchNow (0);
         for (int d = 0; d < kNumDecks; ++d)
         {
             for (int l = 0; l < ezdeck::kNumLayers; ++l)
@@ -10931,12 +11132,12 @@ public:
         currentProjectFile = file;
 
         ezproject::ProjectSnapshot snap;
-        if (ezproject::loadFromFile (file, snap)) applySnapshot (snap);
+        if (ezproject::loadFromFile (file, snap))
+            prepareSnapshot (snap, [this, file] { showToast ("Opened " + file.getFileNameWithoutExtension()); });
         else showToast ("Couldn't read " + file.getFileName() + " -- opened as blank");
 
         rememberRecentProject (file);
         refreshProjectMenu();
-        showToast ("Opened " + file.getFileNameWithoutExtension());
     }
 
     // "Close Project": same reset, but returns to a fresh Untitled document
@@ -11281,9 +11482,7 @@ public:
                     ezproject::ProjectSnapshot snap;
                     if (ezproject::loadFromFile (autosave, snap))
                     {
-                        applySnapshot (snap);
-                        showToast ("Recovered autosave");
-                        juce::Logger::writeToLog ("Recovered from autosave");
+                        prepareSnapshot (snap, [this] { showToast ("Recovered autosave"); juce::Logger::writeToLog ("Recovered from autosave"); });
                     }
                     else
                     {
@@ -11603,29 +11802,147 @@ public:
         return fileName;
     }
 
+    //== decoding, off the message thread ========================================
+    // Stability audit: every load path decoded whole files on the message
+    // thread (about 1 GB and several seconds for a song, tens of seconds
+    // for a project), so the app froze while it read. Now a load can be
+    // PREPARED first: the files are decoded on a worker into `predecoded`,
+    // with a progress window and Cancel, and the existing load code takes
+    // the finished buffers out of the cache in O(1). Nothing about what a
+    // load does has changed -- only when the reading happens.
+
+    /** One decoded file: everything loadLayer / decodeMono used the reader for. */
+    struct DecodedAudio
+    {
+        std::vector<float> left, right;   // right empty for mono
+        std::vector<float> mono;          // only when decoded for a click/guide track
+        double sampleRate { 0.0 };
+        int    lengthSamples { 0 }, numChannels { 0 }, bitsPerSample { 0 };
+        double tempoTag { 0.0 };
+        juce::String error;
+        bool ok() const { return error.isEmpty() && lengthSamples > 0; }
+    };
+
+    /** Any thread: decodes `file` fully (stereo, or mono-mixed when `asMono`). */
+    static DecodedAudio decodeAudioFile (juce::AudioFormatManager& fm, const juce::File& file, bool asMono)
+    {
+        DecodedAudio d;
+        if (ezlibrary::isRemotePath (file.getFullPathName())) { d.error = "not a local file"; return d; }
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+        if (reader == nullptr) { d.error = "could not open " + file.getFileName(); return d; }
+        // SECURITY: geometry gate before any cast/allocation -- see eximport::readerGeometryIsSane.
+        if (! eximport::readerGeometryIsSane (*reader, d.error)) return d;
+        d.lengthSamples = (int) reader->lengthInSamples;
+        if (d.lengthSamples <= 0) { d.error = file.getFileName() + " is empty"; return d; }
+        d.sampleRate    = reader->sampleRate;
+        d.numChannels   = (int) reader->numChannels;
+        d.bitsPerSample = (int) reader->bitsPerSample;
+        d.tempoTag      = embeddedTempoFrom (*reader);
+        if (asMono)
+        {
+            d.mono.assign ((size_t) d.lengthSamples, 0.0f);
+            float* chans[1] { d.mono.data() };
+            juce::AudioBuffer<float> dest (chans, 1, d.lengthSamples);
+            reader->read (&dest, 0, d.lengthSamples, 0, true, false);
+        }
+        else
+        {
+            const bool stereo = reader->numChannels > 1;
+            d.left.resize ((size_t) d.lengthSamples);
+            if (stereo) d.right.resize ((size_t) d.lengthSamples);
+            float* chans[2] { d.left.data(), stereo ? d.right.data() : nullptr };
+            juce::AudioBuffer<float> dest (chans, stereo ? 2 : 1, d.lengthSamples);
+            reader->read (&dest, 0, d.lengthSamples, 0, true, stereo);
+        }
+        return d;
+    }
+
+    // message thread: what a prepared load left behind, keyed by full path (+ "|mono")
+    std::map<juce::String, DecodedAudio> predecoded;
+    int preloadGeneration { 0 };
+    static juce::String predecodeKey (const juce::File& f, bool mono) { return f.getFullPathName() + (mono ? "|mono" : ""); }
+
+    /** Takes a prepared decode out of the cache, else decodes now (a single dropped file is fine to read here). */
+    DecodedAudio takeDecoded (const juce::File& file, bool asMono)
+    {
+        if (auto it = predecoded.find (predecodeKey (file, asMono)); it != predecoded.end())
+        {
+            DecodedAudio d = std::move (it->second);
+            predecoded.erase (it);
+            return d;
+        }
+        return decodeAudioFile (formatManager, file, asMono);
+    }
+
+    struct PreloadItem { juce::File file; bool mono { false }; juce::String label; };
+
+    /** Decodes every item on a worker with a progress window, then runs
+        `then` on the message thread with the results waiting in the cache.
+        Cancel drops everything; a newer preload supersedes an older one. */
+    void preloadThen (std::vector<PreloadItem> items, const juce::String& title, std::function<void()> then)
+    {
+        // nothing to read, or everything already prepared: straight on
+        items.erase (std::remove_if (items.begin(), items.end(), [this] (const PreloadItem& p)
+                                     { return ! p.file.existsAsFile() || predecoded.count (predecodeKey (p.file, p.mono)) > 0; }), items.end());
+        if (items.empty())
+        {
+            // still off this call stack: at startup that lets the window
+            // appear before the project's plugins are created
+            juce::Component::SafePointer<SessionComponent> safe (this);
+            juce::MessageManager::callAsync ([safe, then] { if (safe != nullptr) then(); });
+            return;
+        }
+
+        const int generation = ++preloadGeneration;
+        auto cancelled = std::make_shared<std::atomic<bool>> (false);
+        transferWindow = std::make_unique<ezamano::TransferWindow> (title, [cancelled] { cancelled->store (true); });
+        transferWindow->update ({ "Reading " + items.front().label, 0.0 });
+
+        auto results = std::make_shared<std::map<juce::String, DecodedAudio>>();
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        loadPool.addJob ([items, results, cancelled, safe, generation, then]
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            const int n = (int) items.size();
+            for (int i = 0; i < n; ++i)
+            {
+                if (cancelled->load()) break;
+                const auto& it = items[(size_t) i];
+                {
+                    ezamano::Progress p { "Reading " + it.label + " (" + juce::String (i + 1) + " of " + juce::String (n) + ")", (double) i / (double) n };
+                    juce::MessageManager::callAsync ([safe, p, generation] { if (safe != nullptr && safe->transferWindow && safe->preloadGeneration == generation) safe->transferWindow->update (p); });
+                }
+                (*results)[predecodeKey (it.file, it.mono)] = decodeAudioFile (fm, it.file, it.mono);
+            }
+            juce::MessageManager::callAsync ([safe, results, cancelled, generation, then]
+            {
+                if (safe == nullptr || safe->preloadGeneration != generation) return;   // superseded: dropped
+                safe->transferWindow.reset();
+                if (cancelled->load()) { safe->showToast ("Loading cancelled"); return; }
+                for (auto& [key, d] : *results) safe->predecoded[key] = std::move (d);
+                then();
+                safe->predecoded.clear();   // whatever the load didn't take is not kept
+            });
+        });
+    }
+
+    juce::ThreadPool loadPool { 1 };
+
     void loadLayer (int deckIdx, int layerIdx, const juce::File& file)
     {
         setIndexed (layerNames[(size_t) deckIdx], layerIdx, displayFileName (file.getFileName()));
 
-        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-        if (reader == nullptr)
+        DecodedAudio decoded = takeDecoded (file, false);
+        if (! decoded.ok())
         {
-            setIndexed (layerStatus[(size_t) deckIdx], layerIdx, "could not open " + file.getFullPathName());
+            setIndexed (layerStatus[(size_t) deckIdx], layerIdx, decoded.error.isNotEmpty() ? file.getFileName() + ": " + decoded.error : "could not open " + file.getFullPathName());
+            if (decoded.error.isNotEmpty() && ! decoded.error.startsWith ("could not open")) showToast (file.getFileName() + ": " + decoded.error);
             return;
         }
-        // SECURITY: geometry gate before any cast/allocation -- see
-        // eximport::readerGeometryIsSane.
-        {
-            juce::String reason;
-            if (! eximport::readerGeometryIsSane (*reader, reason))
-            {
-                setIndexed (layerStatus[(size_t) deckIdx], layerIdx, file.getFileName() + ": " + reason);
-                showToast (file.getFileName() + ": " + reason);
-                return;
-            }
-        }
 
-        const int lengthSamples = (int) reader->lengthInSamples;
+        const int lengthSamples = decoded.lengthSamples;
+        const double fileSampleRate = decoded.sampleRate;
 
         // PX-A, the same change as loadVoiceClip and for the same reason: this
         // decoded into a full-length scratch buffer and then copied it into the
@@ -11637,19 +11954,12 @@ public:
         // stem-bar limit leaves the previous audio intact rather than
         // half-replacing it -- which is exactly what a plain read-into-the-
         // layer would have broken.
-        if (lengthSamples <= 0) return;
-        const bool stereo = reader->numChannels > 1;
-        std::vector<float> newL, newR;
-        newL.resize ((size_t) lengthSamples);
-        if (stereo) newR.resize ((size_t) lengthSamples);
-        {
-            float* chans[2] { newL.data(), stereo ? newR.data() : nullptr };
-            juce::AudioBuffer<float> dest (chans, stereo ? 2 : 1, lengthSamples);
-            reader->read (&dest, 0, lengthSamples, 0, true, stereo);
-        }
+        const bool stereo = decoded.numChannels > 1;
+        std::vector<float>& newL = decoded.left;
+        std::vector<float>& newR = decoded.right;
 
         auto& layer = session.decks[(size_t) deckIdx].layers[(size_t) layerIdx];
-        const double duration = (double) lengthSamples / reader->sampleRate;
+        const double duration = (double) lengthSamples / fileSampleRate;
 
         // Owner #19 ("work on the overall speed of the app -- I see a couple
         // lags"): every ezdsp::analyze() below now runs over at most the
@@ -11658,7 +11968,7 @@ public:
         // track, full-file analysis dominated the whole load and froze the
         // UI for seconds; playback still uses the full decoded buffer.
         const int analysisSamples = (int) juce::jmin ((juce::int64) lengthSamples,
-                                                       (juce::int64) (reader->sampleRate * 30.0));
+                                                       (juce::int64) (fileSampleRate * 30.0));
 
         // PLAN_ARRANGEMENT_VIEW.md M1: a stem-mode deck's layers keep their
         // real length (up to ezdeck::kMaxStemBars) instead of loop mode's
@@ -11676,7 +11986,7 @@ public:
         // whatever the user set (or the master tempo, only for the bar count
         // shown on the timeline, until they set it).
         {
-            const double tag = embeddedTempoFrom (*reader);
+            const double tag = decoded.tempoTag;
             if (tag > 0.0 && ! deckSourceBpm[(size_t) deckIdx].has_value())
             {
                 deckSourceBpm[(size_t) deckIdx] = juce::jlimit (1.0, 999.0, tag);
@@ -11716,9 +12026,9 @@ public:
         // this pipeline detects or stores -- those stay as the editor's own
         // honestly-labelled placeholders, not invented here).
         setIndexed (layerStatus[(size_t) deckIdx], layerIdx, juce::String (lengthSamples) + " samples @ "
-                                          + juce::String (reader->sampleRate, 0) + " Hz, "
-                                          + juce::String (reader->numChannels) + "ch, "
-                                          + juce::String ((int) reader->bitsPerSample) + "-bit");
+                                          + juce::String (fileSampleRate, 0) + " Hz, "
+                                          + juce::String (decoded.numChannels) + "ch, "
+                                          + juce::String (decoded.bitsPerSample) + "-bit");
 
         if (stemMode)
         {
@@ -11772,7 +12082,7 @@ public:
                 // clamped: sampleRate is validated in range at load, but the
                 // cast is kept explicitly bounded so this can never become a
                 // float->int UB path again if that gate ever moves
-                const int maxTrim = (int) juce::jlimit (0.0, 1.0e7, reader->sampleRate * 1.5);
+                const int maxTrim = (int) juce::jlimit (0.0, 1.0e7, fileSampleRate * 1.5);
                 const int stopAt  = juce::jmax (0, lengthSamples - maxTrim);
                 int last = lengthSamples - 1;
                 auto silentAt = [&] (int i)
@@ -11790,7 +12100,7 @@ public:
             {
                 const int bpb = session.decks[(size_t) deckIdx].beatsPerBar > 0
                                   ? session.decks[(size_t) deckIdx].beatsPerBar : 4;
-                const int barSamples = (int) std::llround ((60.0 / tag) * bpb * reader->sampleRate);
+                const int barSamples = (int) std::llround ((60.0 / tag) * bpb * fileSampleRate);
                 if (barSamples > 0 && loopEnd >= barSamples)
                     loopEnd = (loopEnd / barSamples) * barSamples;
             }
@@ -11804,7 +12114,7 @@ public:
         // whichever layer in the deck loads first
         if (! deckRateSet[(size_t) deckIdx])
         {
-            deckFileSampleRate[(size_t) deckIdx] = reader->sampleRate;
+            deckFileSampleRate[(size_t) deckIdx] = fileSampleRate;
             deckRateSet[(size_t) deckIdx] = true;
             // Push the ratio to the deck NOW, not only in prepareToPlay():
             // previously the sole setRateRatio() call site ran at device
@@ -11814,7 +12124,7 @@ public:
             // 48k device played ~8.8% fast. "Native rate" must actually be
             // native.
             if (currentSampleRate > 0.0)
-                session.decks[(size_t) deckIdx].setRateRatio (reader->sampleRate / currentSampleRate);
+                session.decks[(size_t) deckIdx].setRateRatio (fileSampleRate / currentSampleRate);
         }
 
         // (Removed: a second ezdsp::analyze() pass that ran only for deck 1 /
@@ -11944,9 +12254,13 @@ public:
     void clearLayer (int deckIdx, int layerIdx)
     {
         auto& layer = session.decks[(size_t) deckIdx].layers[(size_t) layerIdx];
-        layer.left.clear();
-        layer.right.clear();
+        // Stability audit: `loaded` goes false BEFORE the buffers go, so a
+        // render that races this never indexes an empty vector; and the
+        // capacity is really released (clear() keeps it, which is how a
+        // closed project stayed resident).
         layer.loaded         = false;
+        std::vector<float>().swap (layer.left);
+        std::vector<float>().swap (layer.right);
         layer.enabled        = true;
         layer.regionStart    = 0;
         layer.regionLength   = 0;
@@ -12659,6 +12973,7 @@ public:
         menu.addSeparator();
         menu.addItem (12, "Load stems into this row...", canChangeMode);
         menu.addItem (13, "Click & guide tracks...");
+        menu.addItem (15, "Publish to the store...", isStem && rowHasOtherLayers (deckIdx, -1));
         // Owner #16: "there's no MIDI learn for the A1 A2 A3 -- we need that."
         menu.addItem (11, "MIDI Learn (trigger)...");
         menu.addSeparator();
@@ -12701,6 +13016,7 @@ public:
                 case 10: promptRowTags (deckIdx); return;
                 case 12: promptLoadStemsIntoRow (deckIdx); return;
                 case 13: showSongTrackMenu (deckIdx); return;
+                case 15: publishRowToStore (deckIdx); return;
                 case 11:
                 {
                     // Owner #16: bind the next MIDI note/CC press to this
@@ -13069,7 +13385,42 @@ public:
         repaint();
     }
 
+    // Stability audit: every + / - press, key repeat and tap used to start a
+    // whole-song render on its own thread at once, with no cap and no way
+    // to stop the ones that were already out of date. Now a request only
+    // records where the row is heading; the render starts once the presses
+    // have settled (200 ms), one at a time on a single worker, and a render
+    // that is out of date stops within a few pieces (Stretch.h's cancel).
+    struct TempoRequest { double bpm { 0.0 }; bool setsPlayAt { false }; juce::uint32 dueMs { 0 }; };
+    std::array<TempoRequest, kNumDecks> tempoRequests;
+    juce::ThreadPool tempoPool { 1 };
+
     void startTempoRender (int d, double toBpm, bool setsPlayAt)
+    {
+        const double original = deckSourceBpm[(size_t) d].value_or (0.0);
+        if (original <= 0.0 || toBpm <= 0.0) return;
+        auto& shared = tempoGenerationShared[(size_t) d];
+        if (shared == nullptr) shared = std::make_shared<std::atomic<int>> (0);
+        shared->store (++tempoGeneration[(size_t) d]);   // whatever is rendering for this row is now out of date
+        requestedTempo[(size_t) d] = toBpm;
+        tempoRequests[(size_t) d] = { toBpm, setsPlayAt, juce::Time::getMillisecondCounter() + 200 };
+    }
+
+    /** 15 Hz: requests whose settling time has passed become renders. */
+    void flushTempoRequests()
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        for (int d = 0; d < kNumDecks; ++d)
+        {
+            auto& req = tempoRequests[(size_t) d];
+            if (req.bpm <= 0.0 || (juce::int32) (now - req.dueMs) < 0) continue;
+            const TempoRequest go = req;
+            req = {};
+            launchTempoRender (d, go.bpm, go.setsPlayAt);
+        }
+    }
+
+    void launchTempoRender (int d, double toBpm, bool setsPlayAt)
     {
         const double original = deckSourceBpm[(size_t) d].value_or (0.0);
         if (original <= 0.0 || toBpm <= 0.0) return;
@@ -13091,9 +13442,11 @@ public:
         requestedTempo[(size_t) d] = toBpm;
 
         juce::Component::SafePointer<SessionComponent> safe (this);
-        juce::Thread::launch ([job, original, clickPath, guidePath, shared, safe]
+        tempoPool.addJob ([job, original, clickPath, guidePath, shared, safe]
         {
+            if (shared->load() != job->generation) return;   // superseded while it queued: never started
             renderTempoJob (*job, original, clickPath, guidePath, *shared);
+            if (shared->load() != job->generation) return;   // superseded while it ran: dropped here, nothing to land
             juce::MessageManager::callAsync ([safe, job] { if (safe != nullptr) safe->tempoRenderReady (job); });
         });
     }
@@ -13103,6 +13456,9 @@ public:
                                 const juce::String& guidePath, const std::atomic<int>& latest)
     {
         auto stale = [&] { return latest.load() != job.generation; };
+        // the same test, in the shape Stretch.h can call between pieces
+        struct CancelCtx { const std::atomic<int>* latest; int generation; } cancelCtx { &latest, job.generation };
+        const ezstretch::Cancelled cancelled = [] (const void* c) { const auto* cc = static_cast<const CancelCtx*> (c); return cc->latest->load() != cc->generation; };
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
         const double scale = original / job.toBpm;
@@ -13167,20 +13523,23 @@ public:
                 for (size_t i = 0; i < inL[(size_t) l].size(); ++i) mix[i] += inL[(size_t) l][i];
                 for (size_t i = 0; i < inR[(size_t) l].size(); ++i) mix[i] += inR[(size_t) l][i];
             }
-            const auto plan = ezstretch::plan (mix.data(), (int64_t) longest, rate, scale);
+            const auto plan = ezstretch::plan (mix.data(), (int64_t) longest, rate, scale, cancelled, &cancelCtx);
             mix = {};
+            if (stale()) return;
             for (int l = 0; l < ezdeck::kNumLayers; ++l)
             {
                 if (inL[(size_t) l].empty()) continue;
                 if (stale()) return;
                 const auto n = (int64_t) inL[(size_t) l].size();
                 const auto len = (size_t) std::llround ((double) n * scale);
-                job.left[(size_t) l] = ezstretch::apply (plan, inL[(size_t) l].data(), n);
+                job.left[(size_t) l] = ezstretch::apply (plan, inL[(size_t) l].data(), n, cancelled, &cancelCtx);
+                if (stale()) return;
                 job.left[(size_t) l].resize (len);
                 inL[(size_t) l] = {};
                 if (! inR[(size_t) l].empty())
                 {
-                    job.right[(size_t) l] = ezstretch::apply (plan, inR[(size_t) l].data(), n);
+                    job.right[(size_t) l] = ezstretch::apply (plan, inR[(size_t) l].data(), n, cancelled, &cancelCtx);
+                    if (stale()) return;
                     job.right[(size_t) l].resize (len);
                     inR[(size_t) l] = {};
                 }
@@ -13273,13 +13632,13 @@ public:
     {
         if (click != nullptr && songClickTrack[(size_t) d] != nullptr)
         {
-            retiredSongTracks.push_back (songClickTrack[(size_t) d]);
+            retireSongTrack (songClickTrack[(size_t) d]);
             songClickTrack[(size_t) d] = click;
             liveClickTrack[(size_t) d].store (click.get(), std::memory_order_release);
         }
         if (guide != nullptr && songGuideTrack[(size_t) d] != nullptr)
         {
-            retiredSongTracks.push_back (songGuideTrack[(size_t) d]);
+            retireSongTrack (songGuideTrack[(size_t) d]);
             songGuideTrack[(size_t) d] = guide;
             liveGuideTrack[(size_t) d].store (guide.get(), std::memory_order_release);
         }
@@ -13344,9 +13703,11 @@ public:
             {
                 stagedTempoDeck.store (-1, std::memory_order_release);
                 const int d = job->deck;
+                // the audio thread has swapped: the buffers it displaced are freed now
+                for (auto& layer : session.decks[(size_t) d].layers) layer.releaseDisplacedBuffers();
                 // the audio thread now plays job's tracks: the slots own them from here
-                if (job->click != nullptr && songClickTrack[(size_t) d] != nullptr) { retiredSongTracks.push_back (songClickTrack[(size_t) d]); songClickTrack[(size_t) d] = job->click; }
-                if (job->guide != nullptr && songGuideTrack[(size_t) d] != nullptr) { retiredSongTracks.push_back (songGuideTrack[(size_t) d]); songGuideTrack[(size_t) d] = job->guide; }
+                if (job->click != nullptr && songClickTrack[(size_t) d] != nullptr) { retireSongTrack (songClickTrack[(size_t) d]); songClickTrack[(size_t) d] = job->click; }
+                if (job->guide != nullptr && songGuideTrack[(size_t) d] != nullptr) { retireSongTrack (songGuideTrack[(size_t) d]); songGuideTrack[(size_t) d] = job->guide; }
                 stagedClickTrack.store (nullptr, std::memory_order_release);
                 stagedGuideTrack.store (nullptr, std::memory_order_release);
                 for (int l = 0; l < ezdeck::kNumLayers; ++l)
@@ -13393,8 +13754,7 @@ public:
             masterTempo.bpm = toBpm;
             session.setTempo (masterTempo);
         }
-        applyDeckSourceTempo (d);   // bar counts, the song's tempo, the click and cues
-        refreshSlotLabels();
+        applyDeckSourceTempo (d);   // bar counts, the song's tempo, the click and cues (and the slot labels)
         repaint();
     }
 
@@ -13403,17 +13763,10 @@ public:
 
     bool decodeMono (const juce::File& file, std::vector<float>& mono, double& rate, juce::String& error)
     {
-        if (ezlibrary::isRemotePath (file.getFullPathName())) { error = "not a local file"; return false; }
-        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-        if (reader == nullptr) { error = "could not open " + file.getFileName(); return false; }
-        if (! eximport::readerGeometryIsSane (*reader, error)) return false;
-        const int len = (int) reader->lengthInSamples;
-        if (len <= 0) { error = file.getFileName() + " is empty"; return false; }
-        mono.assign ((size_t) len, 0.0f);
-        float* chans[1] { mono.data() };
-        juce::AudioBuffer<float> dest (chans, 1, len);
-        reader->read (&dest, 0, len, 0, true, false);
-        rate = reader->sampleRate;
+        DecodedAudio d = takeDecoded (file, true);   // prepared on a worker when the load was, else read now
+        if (! d.ok()) { error = d.error; return false; }
+        mono = std::move (d.mono);
+        rate = d.sampleRate;
         return true;
     }
 
@@ -13434,7 +13787,7 @@ public:
 
         auto& slot = isGuide ? songGuideTrack[(size_t) deck] : songClickTrack[(size_t) deck];
         auto& live = isGuide ? liveGuideTrack[(size_t) deck] : liveClickTrack[(size_t) deck];
-        if (slot != nullptr) retiredSongTracks.push_back (slot);
+        if (slot != nullptr) retireSongTrack (slot);
         slot = fresh;
         live.store (fresh.get(), std::memory_order_release);
 
@@ -13459,7 +13812,7 @@ public:
         auto& slot = isGuide ? songGuideTrack[(size_t) deck] : songClickTrack[(size_t) deck];
         auto& live = isGuide ? liveGuideTrack[(size_t) deck] : liveClickTrack[(size_t) deck];
         live.store (nullptr, std::memory_order_release);
-        if (slot != nullptr) { retiredSongTracks.push_back (slot); slot = nullptr; }
+        if (slot != nullptr) { retireSongTrack (slot); slot = nullptr; }
         if (! quiet) { rebuildGuideSchedule(); refreshSlotLabels(); showToast (deckLabel (deck) + ": " + (isGuide ? "guide" : "click") + " track removed"); }
     }
 
@@ -13862,7 +14215,7 @@ public:
         juce::Component::SafePointer<SessionComponent> safe (this);
         auto* content = new ezstems::StemImportDialog (std::move (plan), deckLabel (deck),
             [safe] (const juce::File& click) { return safe != nullptr ? safe->readClickFile (click) : ezcue::ClickReading(); },
-            [safe, deck] (const ezstems::Plan& p) { if (safe != nullptr) safe->applyStemImport (deck, p); });
+            [safe, deck] (const ezstems::Plan& p) { if (safe != nullptr) safe->prepareStemImport (deck, p); });
 
         juce::DialogWindow::LaunchOptions options;
         options.dialogTitle = "Load stems";
@@ -13871,6 +14224,68 @@ public:
         options.useNativeTitleBar = true;
         options.resizable = false;
         options.launchAsync();
+    }
+
+    /** The stems are read on a worker first; applyStemImport then only moves buffers. */
+    void prepareStemImport (int deck, const ezstems::Plan& plan)
+    {
+        if (! canMutateDeckState (deck)) { showToast (deckLabel (deck) + ": stop this row first to load into it"); return; }
+        std::vector<PreloadItem> items;
+        for (const auto& it : plan.items)
+        {
+            if (it.role == ezstems::kSkip) continue;
+            const bool mono = it.role == ezstems::kClick || it.role == ezstems::kGuide;
+            items.push_back ({ it.file, mono, it.name.isNotEmpty() ? it.name : it.file.getFileName() });
+        }
+        preloadThen (std::move (items), "Loading stems into " + deckLabel (deck), [this, deck, plan] { applyStemImport (deck, plan); });
+    }
+
+    /** A store song: the ten tracks are read on a worker, then placed. */
+    void prepareInstalledSong (const ezamano::Installed& inst)
+    {
+        std::vector<PreloadItem> items;
+        for (const auto& t : inst.manifest.tracks)
+            if (auto f = inst.files.find (t.slot); f != inst.files.end())
+                items.push_back ({ f->second, t.slot == "click" || t.slot == "guide", ezamano::prettySlot (t.slot) });
+        preloadThen (std::move (items), "Opening " + inst.manifest.displayTitle(), [this, inst] { placeInstalledSong (inst); });
+    }
+
+    /** A project: every row's stems, tracks, pads and FX are read on a worker
+        first, so the window stays alive while gigabytes come off the disk. */
+    void prepareSnapshot (const ezproject::ProjectSnapshot& snap, std::function<void()> afterwards = {})
+    {
+        std::vector<PreloadItem> items;
+        std::set<juce::String> seen;
+        auto add = [&] (const juce::File& f, bool mono, const juce::String& label)
+        {
+            if (f == juce::File() || ezlibrary::isRemotePath (f.getFullPathName())) return;
+            if (! seen.insert (predecodeKey (f, mono)).second) return;
+            items.push_back ({ f, mono, label });
+        };
+        // setlist songs first, so the first song is playable soonest
+        std::vector<int> order;
+        for (int idx : snap.setlist) if (idx >= 0 && idx < kNumDecks) order.push_back (idx);
+        for (const auto& ds : snap.decks) if (std::find (order.begin(), order.end(), ds.flatIndex) == order.end()) order.push_back (ds.flatIndex);
+        for (int flat : order)
+            for (const auto& ds : snap.decks)
+            {
+                if (ds.flatIndex != flat) continue;
+                for (const auto& ls : ds.layers)
+                    if (ls.filePath.isNotEmpty() || ls.assetId.isNotEmpty())
+                        add (ezlibrary::resolveAssetOrPath (libraryManager, ls.assetId, ls.filePath), false, ds.rowName.isNotEmpty() ? ds.rowName : juce::File (ls.filePath).getFileName());
+                if (ds.clickFile.isNotEmpty()) add (juce::File (ds.clickFile), true, "click");
+                if (ds.guideFile.isNotEmpty()) add (juce::File (ds.guideFile), true, "guide");
+            }
+        for (const auto* bank : { &snap.pads, &snap.fx })
+            for (const auto& vs : *bank)
+                if (vs.filePath.isNotEmpty() || vs.assetId.isNotEmpty())
+                    add (ezlibrary::resolveAssetOrPath (libraryManager, vs.assetId, vs.filePath), false, juce::File (vs.filePath).getFileName());
+        juce::Logger::writeToLog ("Project load: " + juce::String ((int) items.size()) + " files to read first (" + juce::String ((int) snap.decks.size()) + " rows, setlist " + juce::String ((int) snap.setlist.size()) + ")");
+        preloadThen (std::move (items), "Opening project", [this, snap, afterwards]
+        {
+            applySnapshot (snap);
+            if (afterwards) afterwards();
+        });
     }
 
     void applyStemImport (int deck, const ezstems::Plan& plan)
@@ -13918,6 +14333,372 @@ public:
         msg += plan.tempo > 0.0 ? ", original tempo " + juce::String (plan.tempo, 1) + " BPM" : ", tempo not set (playing as recorded)";
         showToast (msg);
         repaint();
+    }
+
+    //== the Amanorsac Store =====================================================
+    // The contract (AmanorsacStore.h's header comment): a song arrives as ten
+    // slots -- click and guide are the row's song tracks, the other eight land
+    // on the row's eight decks in slot order, empty slots stay empty. The
+    // manifest beside the files is the record of what was fetched and, for a
+    // rental, when it ends; the app is the thing that enforces that.
+
+    /** performlive://install/<id> from the website, or "--install <id>". */
+    void handleStoreLink (const juce::String& link)
+    {
+        const auto id = ezamano::versionIdFromLink (link);
+        if (id.isEmpty()) { showToast ("That link isn't a PerformLive song link"); return; }
+        activeNavIndex = 4; refreshActiveView();
+        if (! storeClient.isSignedIn())
+        {
+            pendingStoreInstall = id;
+            showStorePage (StorePage::mySongs);
+            showToast ("Sign in to install the song");
+            return;
+        }
+        installStoreVersion (id);
+    }
+
+    int firstFreeRow() const
+    {
+        for (int d = 0; d < kNumDecks; ++d)
+            if (! rowHasOtherLayers (d, -1) && songClickTrack[(size_t) d] == nullptr && songGuideTrack[(size_t) d] == nullptr && canMutateDeckState (d))
+                return d;
+        return -1;
+    }
+
+    /** The store version a row was built from, or "" (its files live under Store/<id>/). */
+    juce::String storeVersionOfRow (int d) const
+    {
+        for (int l = 0; l < ezdeck::kNumLayers; ++l)
+            if (session.decks[(size_t) d].layers[(size_t) l].loaded)
+                if (const auto id = ezamano::versionIdOfFile (juce::File (layerFilePaths[(size_t) d][(size_t) l])); id.isNotEmpty())
+                    return id;
+        for (const auto* t : { songClickTrack[(size_t) d].get(), songGuideTrack[(size_t) d].get() })
+            if (t != nullptr)
+                if (const auto id = ezamano::versionIdOfFile (juce::File (t->filePath)); id.isNotEmpty())
+                    return id;
+        return {};
+    }
+
+    void installStoreVersion (const juce::String& id)
+    {
+        if (storeClient.isInstalling()) { showToast ("A song is already being installed"); return; }
+        if (firstFreeRow() < 0 && rowOfStoreVersion (id) < 0) { showToast ("Every row is in use. Clear a row first, then install"); return; }
+        transferWindow = std::make_unique<ezamano::TransferWindow> ("Installing from the Amanorsac Store", [this] { storeClient.cancelInstall(); });
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        storeClient.install (id,
+            [safe] (ezamano::Progress p) { if (safe != nullptr && safe->transferWindow) safe->transferWindow->update (p); },
+            [safe, id] (ezamano::Result r, std::optional<ezamano::Installed> inst)
+            {
+                if (safe == nullptr) return;
+                safe->transferWindow.reset();
+                if (! r.ok || ! inst)
+                {
+                    if (r.code == "cancelled") { safe->showToast ("Install cancelled -- it resumes where it stopped next time"); return; }
+                    if (r.needsSignIn()) { safe->pendingStoreInstall = id; safe->showStorePage (StorePage::mySongs); }
+                    else if (r.code == "not_owned" && ! ezamano::readSavedManifest (id))
+                        juce::URL (juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser();
+                    safe->showToast (r.message);
+                    return;
+                }
+                safe->prepareInstalledSong (*inst);
+                safe->refreshStore (false);
+                if (safe->mySongsPanel) safe->mySongsPanel->refresh();
+            });
+    }
+
+    int rowOfStoreVersion (const juce::String& id) const
+    {
+        for (int d = 0; d < kNumDecks; ++d) if (storeVersionOfRow (d) == id) return d;
+        return -1;
+    }
+
+    /** MY SONGS "Open": the files are on disk; put the song on a row. */
+    void openInstalledSong (const juce::String& id)
+    {
+        auto m = ezamano::readSavedManifest (id);
+        if (! m) { installStoreVersion (id); return; }
+        const auto state = ezamano::licenceStateOf (*m);
+        if (! state.playable() || ezamano::versionFolder (id).getChildFile ("revoked").existsAsFile())
+        {
+            showToast (m->displayTitle() + ": the rental has ended -- rent again or buy it on amanorsac.studio");
+            juce::URL (m->page.isNotEmpty() ? m->page : juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser();
+            return;
+        }
+        ezamano::Installed inst;
+        inst.manifest = *m;
+        inst.folder = ezamano::versionFolder (id);
+        for (const auto& t : m->tracks)
+        {
+            const auto f = inst.folder.getChildFile (t.fileName());
+            if (! f.existsAsFile() || f.getSize() != t.bytes) { installStoreVersion (id); return; }   // something is missing: fetch it
+            inst.files[t.slot] = f;
+        }
+        prepareInstalledSong (inst);
+    }
+
+    void placeInstalledSong (const ezamano::Installed& inst)
+    {
+        const auto& m = inst.manifest;
+        int deck = rowOfStoreVersion (m.versionId);
+        if (deck >= 0 && ! canMutateDeckState (deck)) { showToast (deckLabel (deck) + ": stop this row first"); return; }
+        if (deck < 0) deck = firstFreeRow();
+        if (deck < 0) { showToast ("Every row is in use. Clear a row first, then open the song from MY SONGS"); return; }
+
+        for (int l = 0; l < ezdeck::kNumLayers; ++l) { clearLayer (deck, l); layerNameOverride[(size_t) deck][(size_t) l] = {}; layerAssetIds[(size_t) deck][(size_t) l] = {}; }
+        clearSongTrack (deck, false, true);
+        clearSongTrack (deck, true, true);
+        deckRateSet[(size_t) deck] = false;
+        deckBufferBpm[(size_t) deck] = 0.0;
+        deckTempoOverride[(size_t) deck].reset();
+        session.decks[(size_t) deck].mode = ezdeck::DeckMode::stem;
+        if (m.bpm > 0.0) deckSourceBpm[(size_t) deck] = m.bpm;
+        setRowMeter (deck, ezstems::beatsForMeter (m.timeSig) > 0 ? m.timeSig : juce::String(), true);
+
+        int loaded = 0;
+        bool click = false, guide = false;
+        for (const auto& t : m.tracks)
+        {
+            auto it = inst.files.find (t.slot);
+            if (it == inst.files.end()) continue;
+            const int l = ezamano::deckForSlot (t.slot);
+            if (l >= 0 && l < ezdeck::kNumLayers)
+            {
+                loadLayer (deck, l, it->second);
+                if (session.decks[(size_t) deck].layers[(size_t) l].loaded) { ++loaded; layerNameOverride[(size_t) deck][(size_t) l] = ezamano::prettySlot (t.slot); }
+            }
+            else if (t.slot == "click") click = loadSongTrack (deck, false, it->second, true);
+            else if (t.slot == "guide") guide = loadSongTrack (deck, true, it->second, true);
+        }
+        if (click) useSongClick[(size_t) deck] = true;   // muted unless the row's CLICK is already on
+        if (guide) { arrangements[(size_t) deck].guideCues = true; useSongGuide[(size_t) deck] = true; }
+
+        rowName[(size_t) deck] = m.displayTitle();
+        const auto state = ezamano::licenceStateOf (m);
+        rowNotes[(size_t) deck] = "Amanorsac Store: " + m.title + (m.creatorName.isNotEmpty() ? " by " + m.creatorName : juce::String())
+                                + (m.key.isNotEmpty() ? ", key " + m.key : juce::String()) + (state.badge().isNotEmpty() ? " (" + state.badge() + ")" : juce::String())
+                                + (m.page.isNotEmpty() ? "\n" + m.page : juce::String());
+
+        // the sections, in bars -- the store's bar is 1-based, ours is 0-based
+        auto& a = arrangements[(size_t) deck];
+        a.sections.clear();
+        for (const auto& s : m.sections)
+        {
+            ezarr::Section sec;
+            sec.name = s.name.toStdString();
+            sec.startBar = juce::jmax (0, s.bar - 1);
+            a.addSection (sec);
+        }
+        applyDeckSourceTempo (deck);
+        ensureArrangementLength (deck);
+        rebuildGuideSchedule();
+        refreshSlotLabels();
+        if (playbackView) playbackView->songChanged();
+
+        juce::String msg = deckLabel (deck) + ": " + m.displayTitle() + ", " + juce::String (loaded) + (loaded == 1 ? " track" : " tracks");
+        if (click) msg += " + click";
+        if (guide) msg += " + guide";
+        if (state.kind == ezamano::LicenceState::rentalActive) msg += " -- " + state.badge();
+        showToast (msg);
+        activeNavIndex = 0; refreshActiveView();
+        repaint();
+    }
+
+    /** A rental that has ended (past its grace) is cleared off its row. */
+    void enforceStoreLicences()
+    {
+        for (int d = 0; d < kNumDecks; ++d)
+        {
+            const auto id = storeVersionOfRow (d);
+            if (id.isEmpty()) continue;
+            auto m = ezamano::readSavedManifest (id);
+            const bool revoked = ezamano::versionFolder (id).getChildFile ("revoked").existsAsFile();
+            const auto state = m ? ezamano::licenceStateOf (*m) : ezamano::LicenceState();
+            if (m && state.playable() && ! revoked) continue;
+            if (! canMutateDeckState (d)) continue;
+            for (int l = 0; l < ezdeck::kNumLayers; ++l) { clearLayer (d, l); layerNameOverride[(size_t) d][(size_t) l] = {}; layerAssetIds[(size_t) d][(size_t) l] = {}; }
+            clearSongTrack (d, false, true);
+            clearSongTrack (d, true, true);
+            arrangements[(size_t) d].sections.clear();
+            const auto title = m ? m->displayTitle() : rowName[(size_t) d];
+            rowNotes[(size_t) d] = "Amanorsac Store: the rental of " + title + " has ended. Rent again or buy it on amanorsac.studio.";
+            showToast (title + ": rental ended -- rent again or buy it on amanorsac.studio");
+        }
+        refreshSlotLabels();
+        repaint();
+    }
+
+    /** Re-reads each installed song's manifest from the store whenever there
+        is a connection: a rental turned into a purchase loses its clock, a
+        second rental gets a new end date, an expired one answers 403. */
+    void refreshStoreManifests()
+    {
+        if (! storeClient.isSignedIn()) return;
+        juce::StringArray ids;
+        for (int d = 0; d < kNumDecks; ++d) if (const auto id = storeVersionOfRow (d); id.isNotEmpty()) ids.addIfNotAlreadyThere (id);
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        for (const auto& id : ids)
+            storeClient.refreshManifest (id, [safe, id] (ezamano::Result r, std::optional<ezamano::Manifest>)
+            {
+                if (safe == nullptr) return;
+                const auto marker = ezamano::versionFolder (id).getChildFile ("revoked");
+                if (r.ok) { marker.deleteFile(); return; }
+                if (r.code == "not_owned" || r.status == 403)
+                {
+                    marker.replaceWithText ("The store says this account no longer has this song.");
+                    safe->enforceStoreLicences();
+                }
+            });
+    }
+
+    void appCameToFront()
+    {
+        refreshStoreManifests();
+        if (mySongsPanel && mySongsPanel->isShowing()) mySongsPanel->refresh();
+        if (activeNavIndex == 4) refreshStore (false);   // credits bought on the website while the app was behind it
+    }
+
+    //-- the catalogue, the account's holdings and its credits, for STORE -------
+    juce::int64 catalogueLoadedAt { 0 };
+
+    void refreshStore (bool catalogueToo)
+    {
+        if (! storeShowcase) return;
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        const auto now = juce::Time::currentTimeMillis();
+        if (catalogueToo || ! storeShowcase->getCatalogue().loaded || now - catalogueLoadedAt > 5 * 60 * 1000)
+        {
+            catalogueLoadedAt = now;
+            storeClient.fetchCatalogue ([safe] (ezamano::Catalogue c)
+            {
+                if (safe == nullptr || ! safe->storeShowcase) return;
+                if (! c.loaded) safe->catalogueLoadedAt = 0;   // try again next time
+                safe->storeShowcase->setCatalogue (std::move (c));
+            });
+        }
+        if (! storeClient.isSignedIn())
+        {
+            storeShowcase->setAccount (false, -1);
+            storeShowcase->setHoldings ({});
+            return;
+        }
+        storeClient.fetchCredits ([safe] (ezamano::Result r, int balance)
+        {
+            if (safe == nullptr || ! safe->storeShowcase) return;
+            safe->storeShowcase->setAccount (safe->storeClient.isSignedIn(), r.ok ? balance : -1);
+        });
+        storeClient.fetchLibrary ([safe] (ezamano::Result r, std::vector<ezamano::LibraryItem> items)
+        {
+            if (safe == nullptr || ! safe->storeShowcase || ! r.ok) return;
+            std::map<juce::String, ezamano::Holding> held;
+            for (const auto& it : items) held[it.versionId] = { it.kind, it.expiresAt, it.installed };
+            safe->storeShowcase->setHoldings (std::move (held));
+        });
+    }
+
+    void spendStoreCredits (const juce::String& id, bool rent)
+    {
+        if (! storeShowcase) return;
+        storeShowcase->setBusy (id);
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        storeClient.spendCredits (id, rent, [safe, id, rent] (ezamano::Result r, int)
+        {
+            if (safe == nullptr || ! safe->storeShowcase) return;
+            safe->storeShowcase->setBusy ({});
+            if (! r.ok)
+            {
+                if (r.needsSignIn()) { safe->showStorePage (StorePage::mySongs); return; }
+                safe->storeShowcase->setNotice (id, r.message, true);
+                return;
+            }
+            safe->storeShowcase->setNotice (id, rent ? "Rented for 14 days. Installing now..." : "It's yours. Installing now...", false);
+            safe->refreshStore (false);
+            safe->installStoreVersion (id);
+        });
+    }
+
+    //-- publishing --------------------------------------------------------------
+    void publishRowToStore (int deck)
+    {
+        if (! storeClient.isSignedIn())
+        {
+            activeNavIndex = 4; refreshActiveView(); showStorePage (StorePage::mySongs);
+            showToast ("Sign in first, then Publish to the store from the row menu");
+            return;
+        }
+        if (storeClient.isInstalling()) { showToast ("Something else is transferring. Let it finish first"); return; }
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        showToast ("Checking your creator account...");
+        storeClient.myCreator ([safe, deck] (ezamano::Result r, ezamano::Creator c)
+        {
+            if (safe == nullptr) return;
+            if (! r.ok) { safe->showToast (r.message); return; }
+            if (! c.valid)
+            {
+                safe->showToast ("This account isn't a creator yet -- apply on amanorsac.studio/store/creators");
+                juce::URL (juce::String (ezamano::kSiteUrl) + "/store/creators").launchInDefaultBrowser();
+                return;
+            }
+            safe->showPublishDialog (deck, c);
+        });
+    }
+
+    ezamano::RowForPublish rowForPublish (int deck) const
+    {
+        ezamano::RowForPublish row;
+        row.rowName = rowName[(size_t) deck].isNotEmpty() ? rowName[(size_t) deck] : deckLabel (deck);
+        for (int l = 0; l < ezdeck::kNumLayers; ++l)
+            if (session.decks[(size_t) deck].layers[(size_t) l].loaded)
+                row.layers.push_back ({ layerDisplayName (deck, l), juce::File (layerFilePaths[(size_t) deck][(size_t) l]) });
+        if (auto* t = songClickTrack[(size_t) deck].get()) row.clickFile = juce::File (t->filePath);
+        if (auto* t = songGuideTrack[(size_t) deck].get()) row.guideFile = juce::File (t->filePath);
+        row.bpm = deckSourceBpm[(size_t) deck].value_or (0.0);
+        row.meter = rowMeterName (deck);
+        const int beats = ezstems::beatsForMeter (row.meter);
+        const double secondsPerBar = (row.bpm > 0.0 && beats > 0) ? 60.0 / row.bpm * beats : 0.0;
+        int pos = 0;
+        for (const auto& s : arrangements[(size_t) deck].sections)
+        {
+            ezamano::SectionInfo si;
+            si.position = ++pos;
+            si.name = juce::String (s.name);
+            si.bar = s.startBar + 1;
+            si.seconds = secondsPerBar * s.startBar;
+            row.sections.push_back (si);
+        }
+        row.lengthSeconds = secondsPerBar * deckLengthBars (deck);
+        return row;
+    }
+
+    void showPublishDialog (int deck, const ezamano::Creator& creator)
+    {
+        auto* content = new ezamano::PublishDialog (rowForPublish (deck), creator);
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        juce::Component::SafePointer<juce::Component> dialogContent (content);
+        content->onPublish = [safe, dialogContent, creator] (ezamano::Client::PublishDraft draft)
+        {
+            if (safe == nullptr) return;
+            if (dialogContent != nullptr)
+                if (auto* w = dialogContent->findParentComponentOfClass<juce::DialogWindow>())
+                    w->exitModalState (0);   // launchAsync's window deletes itself once its modal state ends
+            safe->transferWindow = std::make_unique<ezamano::TransferWindow> ("Publishing to the Amanorsac Store", [safe] { if (safe != nullptr) safe->storeClient.cancelInstall(); });
+            safe->storeClient.publish (draft, creator,
+                [safe] (ezamano::Progress p) { if (safe != nullptr && safe->transferWindow) safe->transferWindow->update (p); },
+                [safe, title = draft.title] (ezamano::Result r, juce::String)
+                {
+                    if (safe == nullptr) return;
+                    safe->transferWindow.reset();
+                    if (r.ok) safe->showToast ("\"" + title + "\" is with the studio for review -- you'll get an email either way");
+                    else safe->showToast (r.code == "cancelled" ? "Publish cancelled" : "Publish stopped: " + r.message);
+                });
+        };
+        juce::DialogWindow::LaunchOptions options;
+        options.dialogTitle = "Publish to the Amanorsac Store";
+        options.content.setOwned (content);
+        options.escapeKeyTriggersCloseButton = true;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.launchAsync();
     }
 
     //== a song's own time signature ============================================
@@ -13975,8 +14756,11 @@ public:
             }
         }
         ensureArrangementLength (deckIdx);
-        if (currentSongDeck() == deckIdx) { adoptSongTempo (deckIdx); rebuildGuideSchedule(); }
-        if (playbackView) playbackView->songChanged();
+        if (currentSongDeck() == deckIdx)
+        {
+            adoptSongTempo (deckIdx); rebuildGuideSchedule();
+            if (playbackView) playbackView->songChanged();   // only the song PLAYBACK shows: its timeline follows this row
+        }
         refreshSlotLabels();
     }
 
@@ -14021,9 +14805,23 @@ public:
         // counter is simpler for a once-a-minute cadence). See
         // autosaveIfDue()'s own comment for why this is unconditional
         // (no dirty-tracking) rather than gated on "has anything changed."
-        if (++autosaveTickCounter >= 15 * 60) { autosaveTickCounter = 0; autosaveIfDue(); }
+        // Stability audit: never autosave mid-show -- it asks every plugin
+        // and strip for its state and writes a file, all on this thread.
+        // The minute is re-armed so it lands soon after the transport stops.
+        if (++autosaveTickCounter >= 15 * 60) { if (transportRunning.load()) autosaveTickCounter = 15 * 55; else { autosaveTickCounter = 0; autosaveIfDue(); } }
         pollTempoChanges();
-        if (++undoTick >= 4) { undoTick = 0; watchForEdits(); }   // ~4 times a second
+        flushTempoRequests();
+        freeRetiredSongTracks();
+        freeRetiredSchedules();
+        {
+            // The store is checked when the app comes back to the front (a
+            // purchase made on the website while the app was open), never
+            // on a timer -- the contract asks for exactly that.
+            const bool fg = juce::Process::isForegroundProcess();
+            if (fg && ! wasForeground) appCameToFront();
+            wasForeground = fg;
+        }
+        if (++undoTick >= 15) { undoTick = 0; watchForEdits(); }   // once a second: the snapshot walks all 56 rows
 
         // Milestone 8: a lightweight "is this pad audible right now"
         // indicator -- isActive() is safe to read from the message thread
@@ -14269,8 +15067,16 @@ public:
         // paint() to draw. Only computed while the view is actually visible,
         // matching this timer's own established "only do the work that's
         // visible" pattern (meter/pad-state refresh above do the same).
-        repaint();
+        //
+        // Stability audit: only the status bar (the CPU figure) is painted
+        // by this component itself; every child repaints on its own when
+        // its state changes. A whole-window repaint 15 times a second was
+        // redrawing 64 deck cards, the pads and the background for nothing.
+        // A full pass 5 times a second still catches anything a child forgot
+        // to mark; the status bar every tick keeps the CPU figure live.
+        if (activeNavIndex == 0) { if (++fullRepaintTick >= 3) { fullRepaintTick = 0; repaint(); } else repaint (statusBarArea); }
     }
+    int fullRepaintTick { 0 };
 
     //== audio ================================================================
     void prepareToPlay (int samplesPerBlockExpected, double sampleRate) override
@@ -14359,6 +15165,26 @@ public:
     }
 
     void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override
+    {
+        // Stability audit: flush-to-zero for the whole callback (fade tails,
+        // click tails and hosted plugins otherwise crawl through denormals),
+        // and a block larger than prepareToPlay's hint is rendered in pieces
+        // of the prepared size instead of being clamped and zero-filled --
+        // WASAPI shared mode and some ASIO drivers do hand over such blocks.
+        juce::ScopedNoDenormals noDenormals;
+        if (info.numSamples > mixerScratchCapacity && mixerScratchCapacity > 0)
+        {
+            for (int start = 0; start < info.numSamples; start += mixerScratchCapacity)
+            {
+                juce::AudioSourceChannelInfo piece (info.buffer, info.startSample + start, juce::jmin (mixerScratchCapacity, info.numSamples - start));
+                renderBlock (piece);
+            }
+        }
+        else renderBlock (info);
+        audioBlocksRendered.fetch_add (1, std::memory_order_release);   // the message thread's "the audio thread is past that" clock
+    }
+
+    void renderBlock (const juce::AudioSourceChannelInfo& info)
     {
         // SPEC_OUTPUT_ROUTING.md: gather a write pointer for every pair
         // prepareToPlay() already sized outputPairPtrsL/R to -- channel
@@ -15249,7 +16075,12 @@ public:
         }
         creatorsTab->setBounds (storeView.getLocalBounds());
         if (storeShowcase) storeShowcase->setBounds (storeView.getLocalBounds());
-        storeBackButton.setBounds (storeView.getLocalBounds().removeFromTop (44).removeFromRight (140).reduced (8, 6));
+        if (mySongsPanel) mySongsPanel->setBounds (storeView.getLocalBounds());
+        {
+            auto top = storeView.getLocalBounds().removeFromTop (44);
+            storeBackButton.setBounds (top.removeFromRight (140).reduced (8, 6));
+            storeAccountButton.setBounds ((storePage == StorePage::showcase ? top : storeView.getLocalBounds().removeFromTop (44)).removeFromRight (120).reduced (8, 6));
+        }
 
         // ---- EDITOR: docked panel (PerformLive UI/UX Design Notes: same
         // resize/maximize behaviour as Library/Mixer, never a floating
@@ -15601,8 +16432,14 @@ private:
     std::unique_ptr<creators::CreatorsTab> creatorsTab;       // how to become a creator -- see CreatorsTab.h
     std::unique_ptr<ezstore::StoreShowcase> storeShowcase;   // what STORE opens on
     juce::TextButton storeBackButton;
+    ezamano::Client storeClient;                              // the account, installs, publishing -- AmanorsacStore.h
+    std::unique_ptr<ezamano::MySongsPanel> mySongsPanel;      // sign in + the songs this account can open
+    juce::TextButton storeAccountButton;                      // "My songs" / "Sign in", top right of STORE
+    juce::String pendingStoreInstall;                         // a performlive:// link that arrived before sign-in
+    std::unique_ptr<ezamano::TransferWindow> transferWindow;  // an install or publish in progress
+    bool wasForeground { true };
 
-    enum class StorePage { showcase, creators };
+    enum class StorePage { showcase, creators, mySongs };
     StorePage storePage { StorePage::showcase };
 
     void showStorePage (StorePage p)
@@ -15610,9 +16447,17 @@ private:
         storePage = p;
         if (storeShowcase) storeShowcase->setVisible (p == StorePage::showcase);
         if (creatorsTab) creatorsTab->setVisible (p == StorePage::creators);
+        if (mySongsPanel) mySongsPanel->setVisible (p == StorePage::mySongs);
         storeBackButton.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xb9 Store")));
         storeBackButton.setVisible (p != StorePage::showcase);
         storeBackButton.toFront (false);
+        storeAccountButton.setVisible (p != StorePage::mySongs);
+        storeAccountButton.toFront (false);
+    }
+
+    void refreshStoreButtons()
+    {
+        storeAccountButton.setButtonText (storeClient.isSignedIn() ? "My songs" : "Sign in");
     }
     bool saveHandledOnExit { false };   // the quit prompt saved, or the owner chose Don't Save
     bool quitPromptOpen { false };
@@ -15620,6 +16465,7 @@ private:
     int autosaveTickCounter { 0 };   // roadmap "Sprint 5: reliability" -- ticks at 15Hz; fires autosaveIfDue() once a minute
     juce::File currentProjectFile;   // Bug report: Save/Save As -- see projectFilePath()/saveProjectAs()'s own comments
     bool reconfiguringOutputs { false };   // re-entrancy guard -- see requestAllOutputChannels()
+    juce::String lastInputAttempt, lastOutputAttempt;   // one reopen per device per ask -- see requestLiveInputChannels()
 
     // Project selector menu item IDs -- see refreshProjectMenu()'s own comment.
     static constexpr int kMenuIdCurrent    = 1;
@@ -15728,7 +16574,21 @@ public:   // declared public above (the forward declaration); Clang refuses a ch
 private:
     std::array<std::shared_ptr<SongTrack>, kNumDecks> songClickTrack, songGuideTrack;
     std::array<std::atomic<SongTrack*>, kNumDecks> liveClickTrack, liveGuideTrack;
-    std::vector<std::shared_ptr<SongTrack>> retiredSongTracks;
+    // Stability audit: a replaced track is freed once the audio thread has
+    // rendered two blocks after the live pointer moved on (it was never
+    // freed before -- every tempo change and import leaked ~115 MB).
+    struct RetiredTrack { uint32_t retiredAtBlock; std::shared_ptr<SongTrack> track; };
+    std::vector<RetiredTrack> retiredSongTracks;
+    void retireSongTrack (std::shared_ptr<SongTrack> t) { if (t != nullptr) retiredSongTracks.push_back ({ audioBlocksRendered.load (std::memory_order_acquire), std::move (t) }); }
+    void freeRetiredSongTracks()
+    {
+        const auto now = audioBlocksRendered.load (std::memory_order_acquire);
+        const bool deviceRunning = deviceManager.getCurrentAudioDevice() != nullptr && deviceManager.getCurrentAudioDevice()->isPlaying();
+        retiredSongTracks.erase (std::remove_if (retiredSongTracks.begin(), retiredSongTracks.end(),
+                                                 [now, deviceRunning] (const RetiredTrack& r) { return ! deviceRunning || now - r.retiredAtBlock >= 2; }),
+                                 retiredSongTracks.end());
+    }
+    std::atomic<uint32_t> audioBlocksRendered { 0 };
     std::array<bool, kNumDecks> useSongClick {}, useSongGuide {};   // set true per row in the constructor
     std::atomic<int>    guideSongTracks { 0 };       // bit 0: click from the song's track, bit 1: guide from it
     std::atomic<double> guideDeckFileRate { 0.0 };   // the guide deck's file rate, for the tracks' positions
@@ -16234,9 +17094,16 @@ private:
         retiredSchedules.push_back (std::move (currentSchedule));
         currentSchedule = std::move (fresh);
         activeSchedule.store (currentSchedule.get(), std::memory_order_release);
-        // free retired schedules once the audio thread is provably past them
-        if (audioSeenSchedule.load (std::memory_order_acquire) == currentSchedule.get()) retiredSchedules.clear();
-        if (retiredSchedules.size() > 64) retiredSchedules.erase (retiredSchedules.begin());   // never grows without bound
+        // freed by freeRetiredSchedules() once the audio thread has been seen
+        // on the new one (checking here, before it has rendered, was dead code)
+    }
+
+    /** 15 Hz: retired cue schedules are freed once the audio thread is on the current one. */
+    void freeRetiredSchedules()
+    {
+        if (retiredSchedules.empty()) return;
+        const bool deviceRunning = deviceManager.getCurrentAudioDevice() != nullptr && deviceManager.getCurrentAudioDevice()->isPlaying();
+        if (! deviceRunning || audioSeenSchedule.load (std::memory_order_acquire) == currentSchedule.get()) retiredSchedules.clear();
     }
 
     /** Audio thread. Fills metroScratch (click) and cueScratch (voice). */
@@ -17850,7 +18717,7 @@ public:
     // folder, file names -- deliberately stay EzPlay so nothing on disk
     // (recent-projects MRU, logs) is orphaned by the rename.
     const juce::String getApplicationName() override    { return "PerformLive"; }
-    const juce::String getApplicationVersion() override  { return "0.4.0"; }
+    const juce::String getApplicationVersion() override  { return "0.5.0"; }
     // Session bug report: multiple EzPlay.exe processes running at once were
     // repeatedly found autosaving over the SAME ezplay_project.json/
     // .autosave.json independently of each other, corrupting the project
@@ -17873,12 +18740,18 @@ public:
     // calls this method there instead. Bring the existing window to front
     // rather than silently swallowing the second launch, so the user sees
     // that their "launch" actually did something.
-    void anotherInstanceStarted (const juce::String&) override
+    void anotherInstanceStarted (const juce::String& commandLine) override
     {
         if (mainWindow != nullptr)
         {
             mainWindow->setMinimised (false);
             mainWindow->toFront (true);
+            // "Open in PerformLive" on amanorsac.studio: a performlive://install/<id>
+            // link, handed to the running app by Windows (via the second
+            // instance) or by macOS (as an Apple event).
+            if (ezamano::versionIdFromLink (commandLine).isNotEmpty())
+                if (auto* s = dynamic_cast<SessionComponent*> (mainWindow->getContentComponent()))
+                    s->handleStoreLink (commandLine);
         }
     }
 
@@ -18197,7 +19070,7 @@ public:
             fileLogger = std::make_unique<juce::FileLogger> (logDir.getChildFile ("PerformLive.log"), "PerformLive session log");
         }
         juce::Logger::setCurrentLogger (fileLogger.get());
-        juce::Logger::writeToLog ("PerformLive " + getApplicationVersion() + " starting up");
+        juce::Logger::writeToLog ("PerformLive " + getApplicationVersion() + " starting up (" + juce::String ((juce::int64) (juce::Time::getMillisecondCounter() - appStartMs)) + " ms since the process started)");
         juce::SystemStats::setApplicationCrashHandler (performliveCrashHandler);
 
         // PerformLive font stack -- installed BEFORE the window exists so
@@ -18221,6 +19094,20 @@ public:
         }
 
         mainWindow.reset (new MainWindow (performbeta::kLabel));
+        juce::Logger::writeToLog ("Startup: main window created at " + juce::String ((juce::int64) (juce::Time::getMillisecondCounter() - appStartMs)) + " ms since the process started");
+
+        // The store's link opens this app. Registered for the current user on
+        // every start so a build run from the repo works too, not only the
+        // installer's. A link that started the app is handled once the
+        // window is up.
+        ezamano::registerUrlSchemeForThisUser();
+        if (ezamano::versionIdFromLink (commandLine).isNotEmpty())
+            juce::MessageManager::callAsync ([this, commandLine]
+            {
+                if (mainWindow != nullptr)
+                    if (auto* s = dynamic_cast<SessionComponent*> (mainWindow->getContentComponent()))
+                        s->handleStoreLink (commandLine);
+            });
 
         // A report from a previous run: say so once, keep the file under a
         // dated name so it is not reported again, and offer to show it.
@@ -18269,6 +19156,7 @@ private:
     std::unique_ptr<creators::BetaEndedWindow> expiredWindow;   // shown instead of mainWindow once the beta has ended
     std::unique_ptr<PerformLookAndFeel> performLookAndFeel;   // app-wide font stack -- see its class comment
     std::unique_ptr<juce::FileLogger> fileLogger;
+    const juce::uint32 appStartMs { juce::Time::getMillisecondCounter() };   // startup timing in the log
     std::unique_ptr<ezinst::ScannerSubprocess> scannerSubprocess;   // PX-D: only in the scanner worker process
     std::unique_ptr<juce::Thread> cliScan;                            // PX-D: --scan-plugins
 };
