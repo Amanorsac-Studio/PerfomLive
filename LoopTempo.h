@@ -43,7 +43,7 @@ inline void detectFileTempo (const juce::File& file, std::function<void (eztempo
         if (std::unique_ptr<juce::AudioFormatReader> reader { fm.createReaderFor (file) })
         {
             const double sr = reader->sampleRate;
-            const int total = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (sr * 95.0));
+            const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 95.0));
             const int channels = juce::jmax (1, (int) reader->numChannels);
             if (total > 0 && sr > 0.0)
             {

@@ -1,5 +1,10 @@
 #include <JuceHeader.h>
 #include <BinaryData.h>     // PerformLiveArt: the embedded header wordmark
+#ifdef JUCE_APPLICATION_VERSION_STRING
+ #define PERFORMLIVE_VERSION_STRING JUCE_APPLICATION_VERSION_STRING
+#else   // Projucer (Android) builds name it differently
+ #define PERFORMLIVE_VERSION_STRING JUCE_STRINGIFY (JUCE_APP_VERSION)
+#endif
 #include "ActionRegistry.h"
 #include "DeckCard.h"
 #include "Guide.h"
@@ -19138,7 +19143,7 @@ static void performliveCrashHandler (void* info)
     juce::String report;
     report << "PerformLive closed unexpectedly\n"
            << "Time:    " << juce::Time::getCurrentTime().toString (true, true) << "\n"
-           << "Version: " << JUCE_APPLICATION_VERSION_STRING << "\n"
+           << "Version: " << PERFORMLIVE_VERSION_STRING << "\n"
            << "OS:      " << juce::SystemStats::getOperatingSystemName() << "\n";
    #if JUCE_WINDOWS
     // Which exception, and which module it happened in -- a plugin's own
@@ -19295,7 +19300,7 @@ public:
                 std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
                 if (reader == nullptr || reader->sampleRate <= 0.0) continue;
                 const double sr = reader->sampleRate;
-                const int total = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (sr * 60.0));
+                const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 60.0));
                 const int channels = juce::jmax (1, (int) reader->numChannels);
                 if (total <= 0) continue;
                 juce::AudioBuffer<float> buf (channels, total);
@@ -19366,7 +19371,7 @@ public:
                 std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
                 if (reader == nullptr) { std::printf ("%-58s  (cannot read)\n", f.getFileName().substring (0, 58).toRawUTF8()); continue; }
                 const double sr = reader->sampleRate;
-                const int total = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (sr * 95.0));
+                const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 95.0));
                 const int channels = juce::jmax (1, (int) reader->numChannels);
                 juce::AudioBuffer<float> buf (channels, juce::jmax (1, total));
                 reader->read (&buf, 0, total, 0, true, true);
