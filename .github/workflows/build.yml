@@ -123,6 +123,7 @@ jobs:
           name: PerformLive-Windows
           path: dist/PerformLive-*-Windows.exe
           if-no-files-found: error
+          retention-days: 5
 
   macos:
     name: Mac (signed + notarised installer)
@@ -382,6 +383,7 @@ jobs:
           name: PerformLive-${{ steps.version.outputs.version }}-macOS
           path: PerformLive-*.pkg
           if-no-files-found: error
+          retention-days: 5
 
       - name: Clean up keychain
         if: always() && steps.gate.outputs.sign == 'true'
@@ -430,6 +432,7 @@ jobs:
           name: PerformLive-iPad
           path: PerformLive-*-iPad.ipa
           if-no-files-found: ignore
+          retention-days: 5
 
   # Android phones and tablets. JUCE 9's CMake build cannot target Android, so
   # the Android Studio project is generated from PerformLive.jucer by the
@@ -455,8 +458,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libasound2-dev libcurl4-openssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev >/dev/null
           cmake -S JUCE -B build-juce -DJUCE_BUILD_EXTRAS=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
-          cmake --build build-juce --target Projucer -j4 | tail -3
-          echo "PROJUCER=$(find build-juce -type f -name Projucer -perm -u+x | head -1)" >> "$GITHUB_ENV"
+          cmake --build build-juce --target Projucer -j4 > projucer-build.log 2>&1 || { tail -40 projucer-build.log; exit 1; }
+          P=build-juce/extras/Projucer/Projucer_artefacts/Release/Projucer
+          [ -x "$P" ] || P=$(find build-juce -type f -name Projucer -perm -u+x -print -quit)
+          echo "Projucer: $P"
+          [ -x "$P" ] || { echo "Projucer binary not found"; exit 1; }
+          echo "PROJUCER=$PWD/$P" >> "$GITHUB_ENV"
 
       - name: Generate the Android Studio project
         run: |
@@ -482,3 +489,4 @@ jobs:
           name: PerformLive-Android
           path: Builds/Android/**/*.apk
           if-no-files-found: ignore
+          retention-days: 5

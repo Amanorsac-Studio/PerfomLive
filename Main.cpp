@@ -8354,7 +8354,7 @@ public:
         // playing, loading, removing and remembering happen here.
         songsBrowser = std::make_unique<ezsongs::SongsBrowser>();
         songsBrowser->onPlay = [this] (const ezsongs::Song& s) { playSongPreview (s); };
-        songsBrowser->onStop = [this] { stopLibraryPreview(); previewSongFolder = {}; };
+        songsBrowser->onStop = [this] { stopLibraryPreview(); previewSongFolder = juce::File(); };
         songsBrowser->isPlaying = [this] (const ezsongs::Song& s) { return isLibraryPreviewActive() && previewSongFolder == s.folder; };
         songsBrowser->onLoad = [this] (const ezsongs::Song& s) { if (s.source == "store") openInstalledSong (s.versionId); else loadSongIntoRow (s); };
         songsBrowser->rowOf = [this] (const ezsongs::Song& s) { return s.source == "store" ? rowOfStoreVersion (s.versionId) : rowOfSongFolder (s.folder); };
@@ -8370,7 +8370,7 @@ public:
                 if (roots.isEmpty() && settings->getValue ("songsFolder").isNotEmpty()) roots.add (settings->getValue ("songsFolder"));   // the single-folder setting this grew from
             }
             roots.removeEmptyStrings();
-            if (roots.isEmpty() && juce::File ("F:\Stems").isDirectory()) roots.add ("F:\Stems");   // the owner's drive, first run
+            if (roots.isEmpty() && juce::File ("F:/Stems").isDirectory()) roots.add ("F:/Stems");   // the owner's drive, first run
             songsBrowser->setRoots (roots);
             songsBrowser->setStoreSongs (installedStoreSongs());
             if (! roots.isEmpty()) libraryTab->showSongs();   // the owner's songs are what the LIBRARY opens on
@@ -16696,7 +16696,7 @@ private:
             juce::MessageManager::callAsync ([safe, left, right, rate, folder]
             {
                 if (safe == nullptr || safe->previewSongFolder != folder) return;   // another song was chosen meanwhile
-                if (left->empty() || rate <= 0.0) { safe->showToast ("Couldn't read that song's stems"); safe->previewSongFolder = {}; return; }
+                if (left->empty() || rate <= 0.0) { safe->showToast ("Couldn't read that song's stems"); safe->previewSongFolder = juce::File(); return; }
                 safe->startLibraryPreview (left, right, safe->currentSampleRate > 0.0 ? rate / safe->currentSampleRate : 1.0);
                 safe->previewIsFromLibrary = true;
             });
