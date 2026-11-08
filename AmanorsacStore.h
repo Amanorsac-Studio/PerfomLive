@@ -430,7 +430,7 @@ inline juce::File manifestFileFor (const juce::String& versionId) { return versi
 /** The version id a file under the store folder belongs to, or "". */
 inline juce::String versionIdOfFile (const juce::File& f)
 {
-    const auto root = storeRoot();
+    static const juce::File root = storeRoot();   // created once: this runs for every row several times a second
     if (! f.isAChildOf (root)) return {};
     auto rel = f.getRelativePathFrom (root);
     const auto id = rel.upToFirstOccurrenceOf ("\\", false, false).upToFirstOccurrenceOf ("/", false, false);

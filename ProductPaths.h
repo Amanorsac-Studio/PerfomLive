@@ -74,4 +74,27 @@ inline juce::File bundledResources()
    #endif
 }
 
+/** A bundled file's bytes. Android has no folder beside the app -- its
+    fonts and art are compiled into the app (BinaryData, by the Projucer
+    project) -- so every platform asks here first; elsewhere the embedded
+    table simply doesn't have the file and the folders above are read. */
+inline bool embeddedResource (const char* filename, juce::MemoryBlock& out)
+{
+   #if defined (JUCE_ANDROID) && JUCE_ANDROID
+    for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
+        if (juce::String (BinaryData::originalFilenames[i]) == filename)
+        {
+            int size = 0;
+            if (const char* data = BinaryData::getNamedResource (BinaryData::namedResourceList[i], size))
+            {
+                out.replaceAll (data, (size_t) size);
+                return true;
+            }
+        }
+   #else
+    juce::ignoreUnused (filename, out);
+   #endif
+    return false;
+}
+
 } // namespace productpaths

@@ -62,6 +62,9 @@ static_assert (ezproject::ProjectSnapshot::kMixerChannels == ezdeck::kNumMixerCh
 #include "StoreShowcase.h"  // the STORE page's preview catalogue
 #include "AmanorsacStore.h" // the real store: accounts, installs, rentals, publishing (amanorsac.studio)
 #include "StorePanels.h"    // MY SONGS, the transfer window, the publish dialog
+#include "SongsLibrary.h"   // the owner's own multitracks as songs, with memory per song
+#include "SongsBrowser.h"   // the LIBRARY dock's Songs page
+#include "PhoneView.h"      // the phone screen (iPhone, Android phones)
 #include "BrowserTab.h"
 #include "WarpIntegration.h"
 #include <algorithm>
@@ -105,6 +108,11 @@ namespace performfonts
             if (! f.loadFileAsData (data)) return nullptr;
             return juce::Typeface::createSystemTypefaceFor (data.getData(), data.getSize());
         };
+        {
+            juce::MemoryBlock embedded;   // Android: compiled into the app
+            if (productpaths::embeddedResource (filename, embedded))
+                return juce::Typeface::createSystemTypefaceFor (embedded.getData(), embedded.getSize());
+        }
         const juce::File candidates[] = {
             productpaths::bundledResources().getChildFile ("fonts").getChildFile (filename),
             juce::File::getCurrentWorkingDirectory().getChildFile ("fonts").getChildFile (filename),
@@ -4457,7 +4465,7 @@ public:
     // Phase 1.1 P2 "New categories: Stems, Loops, Pads, FX, Projects,
     // Templates, Packs" -- widened from the original ALL/LOOPS/PADS/FX v1
     // vocabulary.
-    enum class CategoryFilter { all, stems, loops, pads, fx, projects, templates, packs };
+    enum class CategoryFilter { all, songs, stems, loops, pads, fx, projects, templates, packs };
 
     // Phase 1.1 P2 "Sorting by Name/Tempo/Key/Date Added/Category/Duration/
     // Time Signature."
@@ -4498,7 +4506,7 @@ public:
         // so each matches by a case-insensitive substring rather than an
         // exact enum compare -- unchanged reasoning, just more buttons.
         static const struct { CategoryFilter filter; const char* label; } kFilterButtons[] = {
-            { CategoryFilter::all,       "ALL" },       { CategoryFilter::stems,     "STEMS" },
+            { CategoryFilter::all,       "ALL" },       { CategoryFilter::songs,     "SONGS" },     { CategoryFilter::stems,     "STEMS" },
             { CategoryFilter::loops,     "LOOPS" },     { CategoryFilter::pads,      "PADS" },
             { CategoryFilter::fx,        "FX" },        { CategoryFilter::projects,  "PROJECTS" },
             { CategoryFilter::templates, "TEMPLATES" }, { CategoryFilter::packs,     "PACKS" }
@@ -4693,6 +4701,7 @@ public:
 
         browseArea = area.reduced (12);
         viewport.setBounds (browseArea);
+        if (songsPanel != nullptr) songsPanel->setBounds (browseArea);
 
         auto emptyArea = browseArea.withSizeKeepingCentre (juce::jmin (360, browseArea.getWidth()), 100);
         emptyStateLabel.setBounds (emptyArea.removeFromTop (40));
@@ -4763,6 +4772,7 @@ private:
     {
         switch (categoryFilter)
         {
+            case CategoryFilter::songs:     return false;   // songs are the songs panel's, not library entries
             case CategoryFilter::stems:     return entry.category.containsIgnoreCase ("stem");
             case CategoryFilter::loops:     return entry.category.containsIgnoreCase ("loop");
             case CategoryFilter::pads:      return entry.category.containsIgnoreCase ("pad");
@@ -4844,10 +4854,14 @@ private:
             }
         });
 
-        const bool showEmpty = matched.empty() && shownFolders.empty();
+        // SONGS is its own panel (SongsBrowser.h): the grid, folders and
+        // empty state step aside and the search box feeds the panel instead.
+        const bool songsMode = categoryFilter == CategoryFilter::songs;
+        if (songsPanel != nullptr) { songsPanel->setVisible (songsMode); if (songsMode && onSongsSearch) onSongsSearch (searchBox.getText()); }
+        const bool showEmpty = ! songsMode && matched.empty() && shownFolders.empty();
         emptyStateLabel.setVisible (showEmpty);
         emptyImportButton.setVisible (showEmpty && ! anyEntries);   // §5: the prominent import button only for a truly empty library, not a search miss
-        viewport.setVisible (! showEmpty);
+        viewport.setVisible (! showEmpty && ! songsMode);
 
         if (showEmpty)
         {
@@ -5827,6 +5841,19 @@ private:
     std::map<juce::String, LoadedSample> sampleCache;
     juce::String currentlyAuditioningAssetId;
     juce::Rectangle<int> browseArea;
+    juce::Component* songsPanel { nullptr };               // the SONGS category's panel, owned by the host
+    std::function<void (const juce::String&)> onSongsSearch;
+public:
+    /** The host hands over its songs panel; it becomes a child shown for SONGS. */
+    void attachSongsPanel (juce::Component& panel, std::function<void (const juce::String&)> searchFn)
+    {
+        songsPanel = &panel;
+        onSongsSearch = std::move (searchFn);
+        addChildComponent (panel);
+        resized();
+    }
+    void showSongs() { categoryFilter = CategoryFilter::songs; for (auto* b : filterButtons) b->setToggleState (b->getButtonText() == "SONGS", juce::dontSendNotification); refreshCards(); }
+private:
     CategoryFilter categoryFilter { CategoryFilter::all };
     SortField sortField { SortField::name };
     juce::ComboBox sortBox;
@@ -8320,6 +8347,35 @@ public:
             [this] { return isLibraryPreviewActive(); });
         libraryView.addAndMakeVisible (*libraryTab);
 
+        // Owner's own multitracks: the Songs page of the LIBRARY dock. The
+        // browser scans and lists; playing, loading and remembering are here.
+        // Owner's own multitracks and the store's songs: one SONGS category
+        // of the LIBRARY (SongsBrowser.h). The browser scans and lists;
+        // playing, loading, removing and remembering happen here.
+        songsBrowser = std::make_unique<ezsongs::SongsBrowser>();
+        songsBrowser->onPlay = [this] (const ezsongs::Song& s) { playSongPreview (s); };
+        songsBrowser->onStop = [this] { stopLibraryPreview(); previewSongFolder = {}; };
+        songsBrowser->isPlaying = [this] (const ezsongs::Song& s) { return isLibraryPreviewActive() && previewSongFolder == s.folder; };
+        songsBrowser->onLoad = [this] (const ezsongs::Song& s) { if (s.source == "store") openInstalledSong (s.versionId); else loadSongIntoRow (s); };
+        songsBrowser->rowOf = [this] (const ezsongs::Song& s) { return s.source == "store" ? rowOfStoreVersion (s.versionId) : rowOfSongFolder (s.folder); };
+        songsBrowser->rowLabel = [this] (int d) { return deckLabel (d); };
+        songsBrowser->onRemove = [this] (const ezsongs::Song& s) { const int d = s.source == "store" ? rowOfStoreVersion (s.versionId) : rowOfSongFolder (s.folder); if (d >= 0) removeSongFromRow (d); };
+        songsBrowser->onRootsChanged = [this] (const juce::StringArray& roots) { if (auto* settings = getAppSettings()) settings->setValue ("songsFolders", roots.joinIntoString ("\n")); };
+        libraryTab->attachSongsPanel (*songsBrowser, [this] (const juce::String& q) { if (songsBrowser) songsBrowser->setSearch (q); });
+        {
+            juce::StringArray roots;
+            if (auto* settings = getAppSettings())
+            {
+                roots.addTokens (settings->getValue ("songsFolders"), "\n", "");
+                if (roots.isEmpty() && settings->getValue ("songsFolder").isNotEmpty()) roots.add (settings->getValue ("songsFolder"));   // the single-folder setting this grew from
+            }
+            roots.removeEmptyStrings();
+            if (roots.isEmpty() && juce::File ("F:\Stems").isDirectory()) roots.add ("F:\Stems");   // the owner's drive, first run
+            songsBrowser->setRoots (roots);
+            songsBrowser->setStoreSongs (installedStoreSongs());
+            if (! roots.isEmpty()) libraryTab->showSongs();   // the owner's songs are what the LIBRARY opens on
+        }
+
         // SPEC_PERFORM_V2 GROUP B: consumes the pending-load target an empty
         // deck's tap armed (see the deck-grid card->onTap above), loading
         // this tapped Library card into that slot instead of auditioning
@@ -8530,6 +8586,22 @@ public:
         juce::Logger::writeToLog ("Startup: window ready at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
 
         addAndMakeVisible (toast);
+
+        // Owner: "a simpler Android and iPhone UI." On a phone the whole
+        // window is this one screen (PhoneView.h); everything else stays
+        // built but hidden, so the engine and the rules are the same.
+        if (ezphone::isPhone())
+        {
+            phoneView = std::make_unique<ezphone::PhoneView> (*this);
+            phoneView->onOpenSongs = [this] { showPhoneSongs (true); };
+            phoneView->onOpenSettings = [this] { showSettingsPanel (0); };
+            addAndMakeVisible (*phoneView);
+            phoneSongsClose.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xb9 Back")));
+            phoneSongsClose.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff151527));
+            phoneSongsClose.onClick = [this] { showPhoneSongs (false); };
+            addChildComponent (phoneSongsClose);
+            toast.toFront (false);
+        }
 
         // Milestone 12: a saved project, if one exists, overrides the
         // hardcoded defaults just loaded above -- purely additive; with no
@@ -10636,6 +10708,7 @@ public:
         rebuildGuideSchedule();   // the loaded setlist song's click and cues, before Play is ever pressed
         resetUndoHistory();       // a project just opened: nothing before it to undo
         enforceStoreLicences();   // a rented song whose time is up does not come back
+        rememberSongRows();       // the project's own sections become the songs' memory too
         refreshStoreManifests();
     }
 
@@ -10770,6 +10843,7 @@ public:
         auto now = captureUndoState();
         if (! undoHaveBaseline) { undoCurrent = std::move (now); undoHaveBaseline = true; return; }
         if (now.key == undoCurrent.key) return;
+        rememberSongRows();   // an edit landed: songs from the owner's folder keep their sections
         undoStack.push_back (std::move (undoCurrent));
         if (undoStack.size() > kMaxUndo) undoStack.erase (undoStack.begin());
         redoStack.clear();
@@ -11919,6 +11993,7 @@ public:
             {
                 if (safe == nullptr || safe->preloadGeneration != generation) return;   // superseded: dropped
                 safe->transferWindow.reset();
+                safe->preloadFinishedGeneration = generation;
                 if (cancelled->load()) { safe->showToast ("Loading cancelled"); return; }
                 for (auto& [key, d] : *results) safe->predecoded[key] = std::move (d);
                 then();
@@ -12974,6 +13049,7 @@ public:
         menu.addItem (12, "Load stems into this row...", canChangeMode);
         menu.addItem (13, "Click & guide tracks...");
         menu.addItem (15, "Publish to the store...", isStem && rowHasOtherLayers (deckIdx, -1));
+        menu.addItem (16, "Remove the song from this row", canChangeMode && (rowHasOtherLayers (deckIdx, -1) || songClickTrack[(size_t) deckIdx] != nullptr || songGuideTrack[(size_t) deckIdx] != nullptr));
         // Owner #16: "there's no MIDI learn for the A1 A2 A3 -- we need that."
         menu.addItem (11, "MIDI Learn (trigger)...");
         menu.addSeparator();
@@ -13017,6 +13093,7 @@ public:
                 case 12: promptLoadStemsIntoRow (deckIdx); return;
                 case 13: showSongTrackMenu (deckIdx); return;
                 case 15: publishRowToStore (deckIdx); return;
+                case 16: removeSongFromRow (deckIdx); return;
                 case 11:
                 {
                     // Owner #16: bind the next MIDI note/CC press to this
@@ -14404,6 +14481,7 @@ public:
                 safe->prepareInstalledSong (*inst);
                 safe->refreshStore (false);
                 if (safe->mySongsPanel) safe->mySongsPanel->refresh();
+                safe->refreshStoreSongsInLibrary();
             });
     }
 
@@ -14491,9 +14569,13 @@ public:
         }
         applyDeckSourceTempo (deck);
         ensureArrangementLength (deck);
+        // the store's sections are the starting point; what the performer did
+        // to this song last time (its memory) wins, exactly as for their own songs
+        if (ezsongs::loadMemory (inst.folder).isObject()) applySongMemory (deck, inst.folder);
         rebuildGuideSchedule();
         refreshSlotLabels();
         if (playbackView) playbackView->songChanged();
+        refreshStoreSongsInLibrary();
 
         juce::String msg = deckLabel (deck) + ": " + m.displayTitle() + ", " + juce::String (loaded) + (loaded == 1 ? " track" : " tracks");
         if (click) msg += " + click";
@@ -14501,6 +14583,7 @@ public:
         if (state.kind == ezamano::LicenceState::rentalActive) msg += " -- " + state.badge();
         showToast (msg);
         activeNavIndex = 0; refreshActiveView();
+        cueRowOnPhone (deck);
         repaint();
     }
 
@@ -15820,6 +15903,19 @@ public:
     // which is visible.
     void resized() override
     {
+        if (phoneView != nullptr)
+        {
+            // a phone: one screen, full size; the songs list over it when open
+            phoneView->setBounds (getLocalBounds());
+            if (songsBrowser != nullptr && phoneSongsOpen)
+            {
+                auto r = getLocalBounds().withTrimmedTop (phoneTopInset);
+                phoneSongsClose.setBounds (r.removeFromTop (48).removeFromLeft (110).reduced (10, 8));
+                songsBrowser->setBounds (r.reduced (8, 0));
+            }
+            toast.setBounds (juce::jmax (8, getWidth() / 2 - 180), getHeight() - 90, juce::jmin (360, getWidth() - 16), 40);
+            return;
+        }
         rebuildBackgroundImageIfNeeded();
 
         auto full = getLocalBounds();
@@ -16072,6 +16168,7 @@ public:
             libraryCloseButton.setBounds (headerStrip.removeFromRight (40).reduced (4));
             libraryMaximizeButton.setBounds (headerStrip.removeFromRight (92).reduced (4));
             libraryTab->setBounds (dockLocal);
+            if (songsBrowser) songsBrowser->setBounds (dockLocal);
         }
         creatorsTab->setBounds (storeView.getLocalBounds());
         if (storeShowcase) storeShowcase->setBounds (storeView.getLocalBounds());
@@ -16477,6 +16574,363 @@ private:
     static constexpr int kMenuIdNewDefault = 7;   // owner: "New from Default Pack" -- see defaultPackFilePath()
     static constexpr int kMenuIdRecentBase = 100;   // + index into recentProjectPaths()
     std::unique_ptr<MySamplesTab> libraryTab;   // UI_SPEC_LIBRARY.md -- the real LIBRARY view
+    std::unique_ptr<ezsongs::SongsBrowser> songsBrowser;   // the dock's Songs page -- SongsBrowser.h
+    std::unique_ptr<ezphone::PhoneView> phoneView;         // the whole window on a phone -- PhoneView.h
+    juce::TextButton phoneSongsClose;
+    bool phoneSongsOpen { false };
+    int phoneTopInset { 0 };
+
+    /** Phone: a song that just landed on a row joins the setlist and is cued,
+        and the songs list closes -- the phone shows the setlist, not rows. */
+    void cueRowOnPhone (int deck)
+    {
+        if (phoneView == nullptr || deck < 0) return;
+        auto it = std::find (setlist.begin(), setlist.end(), deck);
+        if (it == setlist.end()) { setlist.push_back (deck); it = setlist.end() - 1; }
+        selectSong ((int) std::distance (setlist.begin(), it));
+        showPhoneSongs (false);
+        phoneView->refresh();
+    }
+
+    /** Phone: the SONGS list full screen over the phone view, and back. The
+        list is the same component the LIBRARY shows on big screens. */
+    void showPhoneSongs (bool open)
+    {
+        if (phoneView == nullptr || songsBrowser == nullptr) return;
+        phoneSongsOpen = open;
+        if (open)
+        {
+            addAndMakeVisible (*songsBrowser);   // taken from the library tab while open
+            songsBrowser->setVisible (true);
+            phoneSongsClose.setVisible (true);
+            songsBrowser->toFront (false);
+            phoneSongsClose.toFront (false);
+        }
+        else
+        {
+            songsBrowser->setVisible (false);
+            phoneSongsClose.setVisible (false);
+            if (phoneView) phoneView->refresh();
+        }
+        toast.toFront (false);
+        resized();
+    }
+    juce::File previewSongFolder;                          // the song the library preview is playing, if a song
+    std::map<juce::String, juce::String> songMemoryWritten; // folder -> the memory JSON last written (write only on change)
+
+    /** The store's installed songs, as the SONGS category shows them: one per
+        manifest on disk, with the licence as the badge. */
+    std::vector<ezsongs::Song> installedStoreSongs() const
+    {
+        std::vector<ezsongs::Song> out;
+        juce::Array<juce::File> folders;
+        ezamano::storeRoot().findChildFiles (folders, juce::File::findDirectories, false);
+        for (const auto& dir : folders)
+        {
+            if (! ezamano::versionIdLooksValid (dir.getFileName())) continue;
+            auto m = ezamano::readSavedManifest (dir.getFileName());
+            if (! m) continue;
+            ezsongs::Song s;
+            s.source = "store";
+            s.versionId = m->versionId;
+            s.folder = dir;
+            s.title = m->displayTitle();
+            s.album = m->creatorName + (m->album.isNotEmpty() ? juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + m->album : juce::String());
+            s.key = m->key;
+            s.bpm = m->bpm;
+            for (const auto& t : m->tracks)
+            {
+                const auto f = dir.getChildFile (t.fileName());
+                if (! f.existsAsFile()) continue;
+                if (t.slot == "click") s.clickFile = f;
+                else if (t.slot == "guide") s.guideFile = f;
+                else s.stems.push_back (f);
+            }
+            const auto state = ezamano::licenceStateOf (*m);
+            const bool revoked = dir.getChildFile ("revoked").existsAsFile();
+            s.badge = revoked || ! state.playable() ? "RENTAL ENDED" : state.kind == ezamano::LicenceState::owned ? "BOUGHT" : state.badge().toUpperCase().replace (" DAYS LEFT", " DAYS").replace (" DAY LEFT", " DAY");
+            s.archived = revoked || ! state.playable();
+            s.folderTimeMs = m->purchasedAt;
+            out.push_back (s);
+        }
+        std::sort (out.begin(), out.end(), [] (const ezsongs::Song& a, const ezsongs::Song& b) { return a.folderTimeMs > b.folderTimeMs; });
+        return out;
+    }
+
+    void refreshStoreSongsInLibrary() { if (songsBrowser) songsBrowser->setStoreSongs (installedStoreSongs()); }
+
+    //== the owner's songs: play, load, remember ==================================
+
+    /** The whole multitrack, mixed on a worker, through the library preview. */
+    void playSongPreview (const ezsongs::Song& song)
+    {
+        if (song.stems.empty()) { showToast (song.display() + ": no stems to play"); return; }
+        stopLibraryPreview();
+        previewSongFolder = song.folder;
+        showToast ("Preparing " + song.display() + "...");
+        auto files = song.stems;
+        const auto folder = song.folder;
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        loadPool.addJob ([safe, files, folder]
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            auto left = std::make_shared<std::vector<float>>();
+            auto right = std::make_shared<std::vector<float>>();
+            double rate = 0.0;
+            for (const auto& f : files)
+            {
+                if (safe == nullptr) return;
+                DecodedAudio d = decodeAudioFile (fm, f, false);
+                if (! d.ok()) continue;
+                if (rate <= 0.0) rate = d.sampleRate;
+                if (std::abs (d.sampleRate - rate) > 1.0) continue;   // a stem at another rate is left out of the mix
+                if (left->size() < d.left.size()) { left->resize (d.left.size(), 0.0f); right->resize (d.left.size(), 0.0f); }
+                const auto& r = d.right.empty() ? d.left : d.right;
+                for (size_t i = 0; i < d.left.size(); ++i) { (*left)[i] += d.left[i]; (*right)[i] += r[i]; }
+            }
+            float peak = 0.0f;
+            for (float v : *left) peak = juce::jmax (peak, std::abs (v));
+            for (float v : *right) peak = juce::jmax (peak, std::abs (v));
+            if (peak > 0.9f) { const float g = 0.9f / peak; for (auto& v : *left) v *= g; for (auto& v : *right) v *= g; }
+            juce::MessageManager::callAsync ([safe, left, right, rate, folder]
+            {
+                if (safe == nullptr || safe->previewSongFolder != folder) return;   // another song was chosen meanwhile
+                if (left->empty() || rate <= 0.0) { safe->showToast ("Couldn't read that song's stems"); safe->previewSongFolder = {}; return; }
+                safe->startLibraryPreview (left, right, safe->currentSampleRate > 0.0 ? rate / safe->currentSampleRate : 1.0);
+                safe->previewIsFromLibrary = true;
+            });
+        });
+    }
+
+    /** Onto the first free row, with the song's own click and guide, its tempo,
+        and whatever sections it was last given. */
+    void loadSongIntoRow (const ezsongs::Song& song)
+    {
+        if (song.archived) { showToast (song.display() + " is still zipped -- unpack the folder first"); return; }
+        const int deck = firstFreeRow();
+        if (deck < 0) { showToast ("Every row is in use. Clear a row first, then load the song"); return; }
+        if (preloadGeneration != preloadFinishedGeneration) { showToast ("Still loading the last song -- one moment"); return; }
+
+        // Owner: "combine similar stems in one deck." Stems of a kind are
+        // summed into one mix WAV beside the stems (once; reused after), so
+        // a 22-stem song becomes Drums, Bass, Keys, Piano, Guitars, Synth &
+        // FX, Pads, Vocals -- eight decks, nothing left off.
+        const auto groups = ezsongs::groupStems (song.stems, ezdeck::kNumLayers);
+        const auto title = song.display();
+        const auto folder = song.folder;
+        const int generation = ++preloadGeneration;
+        transferWindow = std::make_unique<ezamano::TransferWindow> ("Loading " + title, [] {});
+        transferWindow->update ({ "Looking at the stems", 0.0 });
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        loadPool.addJob ([safe, song, groups, generation, title, folder]
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            juce::Array<juce::File> files;
+            juce::StringArray names;
+            int n = 0;
+            for (const auto& g : groups)
+            {
+                ++n;
+                const double frac = (double) n / (double) (groups.size() + 1) * 0.5;
+                auto progress = [safe, generation, frac] (const juce::String& what)
+                { juce::MessageManager::callAsync ([safe, generation, what, frac] { if (safe != nullptr && safe->transferWindow && safe->preloadGeneration == generation) safe->transferWindow->update ({ what, frac }); }); };
+                files.add (ezsongs::renderGroupMix (song, g, fm, progress));
+                names.add (g.files.size() > 1 ? g.name : ezstems::stemDisplayName (g.files.front()));
+            }
+            juce::MessageManager::callAsync ([safe, song, files, names, generation, title, folder]
+            {
+                if (safe == nullptr || safe->preloadGeneration != generation) return;
+                safe->transferWindow.reset();
+                safe->finishSongLoad (song, files, names, title, folder);
+            });
+        });
+    }
+
+    /** Message thread: the combined stems are on disk; now the usual stem load, then the song's memory. */
+    void finishSongLoad (const ezsongs::Song& song, juce::Array<juce::File> files, const juce::StringArray& names,
+                         const juce::String& title, const juce::File& folder)
+    {
+        preloadFinishedGeneration = preloadGeneration;
+        const int deck = firstFreeRow();
+        if (deck < 0) { showToast ("Every row is in use. Clear a row first, then load the song"); return; }
+        const int musicCount = files.size();
+        if (song.clickFile.existsAsFile()) files.add (song.clickFile);
+        if (song.guideFile.existsAsFile()) files.add (song.guideFile);
+        auto plan = ezstems::planStemImport (files, {}, song.bpm);
+        for (int i = 0; i < musicCount && i < (int) plan.items.size(); ++i) plan.items[(size_t) i].name = names[i];   // "Guitars", not "EG 1"
+        plan.meter = rowMeter[(size_t) deck];
+        std::vector<PreloadItem> items;
+        for (const auto& it : plan.items)
+            if (it.role != ezstems::kSkip) items.push_back ({ it.file, it.role == ezstems::kClick || it.role == ezstems::kGuide, it.name });
+        preloadThen (std::move (items), "Loading " + title, [this, deck, plan, title, folder]
+        {
+            preloadFinishedGeneration = preloadGeneration;
+            applyStemImport (deck, plan);
+            rowName[(size_t) deck] = title;
+            applySongMemory (deck, folder);
+            refreshSlotLabels();
+            if (playbackView) playbackView->songChanged();
+            activeNavIndex = 0; refreshActiveView();
+            cueRowOnPhone (deck);
+        });
+    }
+    int preloadFinishedGeneration { 0 };
+
+    /** Owner: "a way to remove songs from the row." Everything the song
+        brought goes: stems, click and guide, sections, name, tempo. The
+        song's memory file is kept, so loading it again brings it all back. */
+    void removeSongFromRow (int deck)
+    {
+        if (deck < 0 || deck >= kNumDecks) return;
+        if (! canMutateDeckState (deck)) { showToast (deckLabel (deck) + ": stop this row first"); return; }
+        rememberSongRows();   // the last state is written before the row empties
+        const auto title = rowName[(size_t) deck].isNotEmpty() ? rowName[(size_t) deck] : deckLabel (deck);
+        for (int l = 0; l < ezdeck::kNumLayers; ++l) { clearLayer (deck, l); layerNameOverride[(size_t) deck][(size_t) l] = {}; layerAssetIds[(size_t) deck][(size_t) l] = {}; layerFilePaths[(size_t) deck][(size_t) l] = {}; }
+        clearSongTrack (deck, false, true);
+        clearSongTrack (deck, true, true);
+        arrangements[(size_t) deck] = ezarr::Arrangement();
+        rowName[(size_t) deck].clear();
+        rowNotes[(size_t) deck].clear();
+        deckSourceBpm[(size_t) deck].reset();
+        deckTempoOverride[(size_t) deck].reset();
+        deckBufferBpm[(size_t) deck] = 0.0;
+        deckRateSet[(size_t) deck] = false;
+        setRowMeter (deck, {}, true);
+        rebuildGuideSchedule();
+        refreshSlotLabels();
+        if (playbackView) playbackView->songChanged();
+        showToast (title + " removed from " + deckLabel (deck));
+        repaint();
+    }
+
+    /** The row a song folder is on, or -1. The songs list asks this for every
+        song several times a second, so the answer comes from a map rebuilt at
+        most every 200 ms (it used to walk every row, touching the disk each
+        time -- thousands of calls a second, which froze the window). */
+    int rowOfSongFolder (const juce::File& folder) const
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - songRowsBuiltAt > 200 || songRowsBuiltAt == 0)
+        {
+            songRowsByFolder.clear();
+            for (int d = 0; d < kNumDecks; ++d)
+                if (auto f = songFolderOfRow (d); f != juce::File()) songRowsByFolder.emplace (f.getFullPathName(), d);
+            songRowsBuiltAt = juce::jmax ((juce::uint32) 1, now);
+        }
+        auto it = songRowsByFolder.find (folder.getFullPathName());
+        return it != songRowsByFolder.end() ? it->second : -1;
+    }
+    mutable std::map<juce::String, int> songRowsByFolder;
+    mutable juce::uint32 songRowsBuiltAt { 0 };
+
+    /** The song folder a row's stems came from, or an invalid File. */
+    juce::File songFolderOfRow (int d) const
+    {
+        // the owner's folders, and the store's own folder: a store song keeps
+        // its sections the same way (keyed by its Store/<version> folder)
+        bool anyLoaded = false;
+        for (int l = 0; l < ezdeck::kNumLayers && ! anyLoaded; ++l) anyLoaded = session.decks[(size_t) d].layers[(size_t) l].loaded;
+        if (! anyLoaded) return {};   // an empty row: no disk, no paths
+        static const juce::String storeRootPath = ezamano::storeRoot().getFullPathName();   // created once, not per call
+        juce::StringArray roots = songsBrowser ? songsBrowser->getRoots() : juce::StringArray();
+        roots.add (storeRootPath);
+        for (int l = 0; l < ezdeck::kNumLayers; ++l)
+            if (session.decks[(size_t) d].layers[(size_t) l].loaded)
+                for (const auto& r : roots)
+                    if (auto f = ezsongs::songFolderOf (juce::File (r), juce::File (layerFilePaths[(size_t) d][(size_t) l])); f != juce::File())
+                        return f;
+        return {};
+    }
+
+    juce::var rowMemoryVar (int d) const
+    {
+        const auto& a = arrangements[(size_t) d];
+        juce::DynamicObject::Ptr o = new juce::DynamicObject();
+        juce::Array<juce::var> secs;
+        for (const auto& s : a.sections)
+        {
+            juce::DynamicObject::Ptr so = new juce::DynamicObject();
+            so->setProperty ("name", juce::String (juce::CharPointer_UTF8 (s.name.c_str())));
+            so->setProperty ("startBar", s.startBar);
+            so->setProperty ("colour", (juce::int64) s.colourArgb);
+            so->setProperty ("skip", s.skip); so->setProperty ("optional", s.optional);
+            so->setProperty ("loopOnEntry", s.loopOnEntry); so->setProperty ("pauseAfter", s.pauseAfter);
+            so->setProperty ("cue", juce::String (juce::CharPointer_UTF8 (s.cue.c_str())));
+            secs.add (juce::var (so.get()));
+        }
+        o->setProperty ("sections", secs);
+        o->setProperty ("lengthBars", a.lengthBars);
+        o->setProperty ("atEnd", (int) a.atEnd);
+        o->setProperty ("endFadeSeconds", a.endFadeSeconds);
+        o->setProperty ("countInBars", a.countInBars);
+        o->setProperty ("guideClick", a.guideClick);
+        o->setProperty ("guideCues", a.guideCues);
+        o->setProperty ("cueLeadBars", a.cueLeadBars);
+        o->setProperty ("cueCounts", a.cueCounts);
+        o->setProperty ("tempoOverride", deckTempoOverride[(size_t) d].value_or (0.0));
+        o->setProperty ("sourceBpm", deckSourceBpm[(size_t) d].value_or (0.0));
+        o->setProperty ("meter", rowMeter[(size_t) d]);
+        o->setProperty ("useSongClick", useSongClick[(size_t) d]);
+        o->setProperty ("useSongGuide", useSongGuide[(size_t) d]);
+        return juce::var (o.get());
+    }
+
+    void applySongMemory (int d, const juce::File& folder)
+    {
+        const auto m = ezsongs::loadMemory (folder);
+        if (! m.isObject()) return;
+        auto& a = arrangements[(size_t) d];
+        a.sections.clear();
+        if (auto* arr = m.getProperty ("sections", {}).getArray())
+            for (const auto& sv : *arr)
+            {
+                ezarr::Section s;
+                s.name = sv.getProperty ("name", "").toString().toStdString();
+                s.startBar = (int) sv.getProperty ("startBar", 0);
+                s.colourArgb = (juce::uint32) (juce::int64) sv.getProperty ("colour", 0);
+                s.skip = (bool) sv.getProperty ("skip", false); s.optional = (bool) sv.getProperty ("optional", false);
+                s.loopOnEntry = (bool) sv.getProperty ("loopOnEntry", false); s.pauseAfter = (bool) sv.getProperty ("pauseAfter", false);
+                s.cue = sv.getProperty ("cue", "").toString().toStdString();
+                a.addSection (s);
+            }
+        a.lengthBars = (int) m.getProperty ("lengthBars", a.lengthBars);
+        a.atEnd = (ezarr::EndBehaviour) juce::jlimit (0, 5, (int) m.getProperty ("atEnd", (int) a.atEnd));
+        a.endFadeSeconds = juce::jlimit (1, 4, (int) m.getProperty ("endFadeSeconds", a.endFadeSeconds));
+        a.countInBars = (int) m.getProperty ("countInBars", a.countInBars);
+        a.guideClick = (bool) m.getProperty ("guideClick", a.guideClick);
+        a.guideCues = (bool) m.getProperty ("guideCues", a.guideCues);
+        a.cueLeadBars = juce::jlimit (1, 8, (int) m.getProperty ("cueLeadBars", a.cueLeadBars));
+        a.cueCounts = (bool) m.getProperty ("cueCounts", a.cueCounts);
+        const double over = (double) m.getProperty ("tempoOverride", 0.0);
+        if (over > 0.0) deckTempoOverride[(size_t) d] = over;
+        const double src = (double) m.getProperty ("sourceBpm", 0.0);
+        if (src > 0.0) deckSourceBpm[(size_t) d] = src;
+        const auto meter = m.getProperty ("meter", "").toString();
+        if (meter.isNotEmpty()) setRowMeter (d, meter, true);
+        useSongClick[(size_t) d] = (bool) m.getProperty ("useSongClick", useSongClick[(size_t) d]);
+        useSongGuide[(size_t) d] = (bool) m.getProperty ("useSongGuide", useSongGuide[(size_t) d]);
+        songMemoryWritten[folder.getFullPathName()] = juce::JSON::toString (m);
+        applyDeckSourceTempo (d);
+        ensureArrangementLength (d);
+        rebuildGuideSchedule();
+    }
+
+    /** Every row that came from a song folder writes its memory when it changed. */
+    void rememberSongRows()
+    {
+        for (int d = 0; d < kNumDecks; ++d)
+        {
+            const auto folder = songFolderOfRow (d);
+            if (folder == juce::File()) continue;
+            const auto v = rowMemoryVar (d);
+            const auto text = juce::JSON::toString (v);
+            auto& last = songMemoryWritten[folder.getFullPathName()];
+            if (last == text) continue;
+            if (ezsongs::saveMemory (folder, v)) last = text;
+        }
+    }
 
     // Phase 1.1 P2 "Library: open docked at ~50% height by default (not
     // full-screen), allow maximize/restore/resize" -- see the LIBRARY nav
@@ -17837,10 +18291,11 @@ public:
         setUsingNativeTitleBar (true);
         setContentOwned (new SessionComponent(), true);
        #if JUCE_IOS || JUCE_ANDROID
-        setFullScreen (true);   // a tablet app owns the screen; there is no window to move or resize
+        setFullScreen (true);   // a tablet or phone app owns the screen; there is no window to move or resize
        #else
         setResizable (true, true);
-        centreWithSize (getWidth(), getHeight());
+        if (ezphone::isPhone()) centreWithSize (400, 860);   // --phone: the phone screen, on a desktop, for testing
+        else centreWithSize (getWidth(), getHeight());
        #endif
         setVisible (true);
     }
@@ -18717,7 +19172,7 @@ public:
     // folder, file names -- deliberately stay EzPlay so nothing on disk
     // (recent-projects MRU, logs) is orphaned by the rename.
     const juce::String getApplicationName() override    { return "PerformLive"; }
-    const juce::String getApplicationVersion() override  { return "0.5.0"; }
+    const juce::String getApplicationVersion() override  { return "0.6.0"; }
     // Session bug report: multiple EzPlay.exe processes running at once were
     // repeatedly found autosaving over the SAME ezplay_project.json/
     // .autosave.json independently of each other, corrupting the project
@@ -18757,6 +19212,7 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
+        if (commandLine.contains ("--phone")) ezphone::forcePhoneLayout() = true;   // the phone screen on a desktop, for testing
         // PX-D: launched by ourselves as the plugin-scanner worker? Then this
         // process only probes plugin files and reports back -- no window, no
         // audio, no project. A plugin that crashes here crashes only here.

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(EzPlay VERSION 0.5.0)
+project(EzPlay VERSION 0.6.0)
 
 # Must be set BEFORE JUCE is added: FindWebView2 runs while JUCE's own targets
 # are being created, not when ours is. Windows only (the WEB tab's browser).
@@ -43,9 +43,9 @@ if (IOS)
     list(APPEND PERFORMLIVE_PLATFORM_ARGS
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/logo_icon_1024.png"
         BUILD_VERSION "${PERFORMLIVE_BUILD_NUMBER}"
-        TARGETED_DEVICE_FAMILY 2
+        TARGETED_DEVICE_FAMILY "1,2"   # iPhone and iPad: one app, one TestFlight; the phone gets PhoneView.h
         IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         REQUIRES_FULL_SCREEN TRUE
         STATUS_BAR_HIDDEN TRUE
         FILE_SHARING_ENABLED TRUE

@@ -29,6 +29,11 @@ namespace performart
 
 inline juce::Image loadImage (const char* filename)
 {
+    {
+        juce::MemoryBlock embedded;   // Android: compiled into the app (ProductPaths.h)
+        if (productpaths::embeddedResource (filename, embedded))
+            return juce::ImageFileFormat::loadFrom (embedded.getData(), embedded.getSize());
+    }
     const juce::File candidates[] = {
         productpaths::bundledResources().getChildFile ("art").getChildFile (filename),
         juce::File::getCurrentWorkingDirectory().getChildFile ("art").getChildFile (filename),
