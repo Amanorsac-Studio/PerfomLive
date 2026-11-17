@@ -471,6 +471,30 @@ public:
 
     int getAlertWindowButtonHeight() override { return 34; }
 
+    int getTabButtonBestWidth (juce::TabBarButton& b, int) override
+    {
+        return juce::GlyphArrangement::getStringWidthInt (juce::Font (juce::FontOptions (13.5f, juce::Font::bold)), b.getButtonText()) + 34;
+    }
+    void drawTabButton (juce::TabBarButton& b, juce::Graphics& g, bool isMouseOver, bool) override
+    {
+        const auto a = b.getActiveArea();
+        const bool on = b.getToggleState();
+        g.setColour (on ? juce::Colour (0xfff2f0ff) : juce::Colour (0xffa3a6cc).withAlpha (isMouseOver ? 1.0f : 0.8f));
+        g.setFont (juce::Font (juce::FontOptions (13.5f, on ? juce::Font::bold : juce::Font::plain)));
+        g.drawText (b.getButtonText(), a, juce::Justification::centred, false);
+        if (on)
+        {
+            g.setColour (juce::Colour (kLafIndigo));
+            g.fillRoundedRectangle (a.toFloat().removeFromBottom (3.0f).reduced (12.0f, 0.0f), 1.5f);
+        }
+    }
+    void drawTabAreaBehindFrontButton (juce::TabbedButtonBar&, juce::Graphics& g, int w, int h) override
+    {
+        g.setColour (juce::Colour (kLafBorder));
+        g.fillRect (0, h - 1, w, 1);
+    }
+    void drawTabbedButtonBarBackground (juce::TabbedButtonBar&, juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0c0c17)); }
+
     // ---- buttons in dialogs / lists / the WEB bar -----------------------------
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& backgroundColour,
                                bool isHighlighted, bool isDown) override
@@ -934,6 +958,9 @@ public:
 
     void setState (State s)      { if (state != s) { state = s; repaint(); } }
     void setIndex (int i)        { index = i; repaint(); }
+    // PADS keys: the slot's musical key ("C", "F#") is its big label; the
+    // sound's name moves to the small top line.
+    void setKeyLabel (const juce::String& k) { keyLabel = k; repaint(); }
     void setBoundKey (const juce::String& k) { boundKey = k; repaint(); }
     // Owner: "show a little light animation for the pad that's currently
     // playing" -- a slow breathing pulse pushed in from the 15Hz UI timer
@@ -1065,6 +1092,29 @@ public:
         // -- the "..." glyph is gone (its functions live in the slot editor,
         // reached by right-click/double-click); boundKey has the full
         // top-right again.
+        if (keyLabel.isNotEmpty())   // a key pad: the key, big; the sound's name small
+        {
+            g.setColour (state == State::empty ? kTextFaint : primaryText);
+            const float size = juce::jlimit (14.0f, 30.0f, (float) juce::jmin (getHeight() * 0.42f, getWidth() * 0.40f));
+            g.setFont (performfonts::headingFont (size));
+            g.drawText (keyLabel, getLocalBounds().reduced (2), juce::Justification::centred, false);
+            if (state != State::empty && getHeight() > 46)
+            {
+                g.setColour (secondaryText);
+                g.setFont (juce::Font (juce::FontOptions (9.0f)));
+                g.drawText (boundKey, area.removeFromTop (12), juce::Justification::topRight, false);
+            }
+            if (hovering) { g.setColour (juce::Colours::white.withAlpha (0.05f)); g.fillRoundedRectangle (bounds, radius); }
+            if (dragHover)
+            {
+                g.setColour (juce::Colour (0xff7c5cff).withAlpha (0.18f));
+                g.fillRoundedRectangle (bounds, radius);
+                g.setColour (juce::Colour (0xff7c5cff));
+                g.drawRoundedRectangle (bounds, radius, 2.0f);
+            }
+            return;
+        }
+
         g.setColour (secondaryText);
         g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::plain)));
         auto topRow = area.removeFromTop (12);
@@ -1199,6 +1249,7 @@ private:
     State state { State::empty };
     int index { 1 };
     juce::String boundKey, clipName, durationText;
+    juce::String keyLabel;   // set on PADS key pads only
     bool hovering { false };
     bool dragHover { false };
     bool accentSet { false };
@@ -1300,13 +1351,20 @@ public:
         g.setColour (juce::Colour (0xff2b2b4d).withAlpha (0.85f));   // kBorder
         g.drawRoundedRectangle (bounds, radius, 1.0f);
 
-        auto arrowZone = bounds.removeFromRight (bounds.getHeight()).reduced (bounds.getHeight() * 0.28f);
+        const float cx = bounds.getRight() - 12.0f, cy = bounds.getCentreY();
         juce::Path arrow;
-        arrow.startNewSubPath (arrowZone.getX(), arrowZone.getY());
-        arrow.lineTo (arrowZone.getCentreX(), arrowZone.getBottom());
-        arrow.lineTo (arrowZone.getRight(), arrowZone.getY());
-        g.setColour (box.findColour (juce::ComboBox::textColourId).withAlpha (0.8f));
-        g.strokePath (arrow, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        arrow.startNewSubPath (cx - 4.0f, cy - 2.0f);
+        arrow.lineTo (cx, cy + 2.0f);
+        arrow.lineTo (cx + 4.0f, cy - 2.0f);
+        g.setColour (box.findColour (juce::ComboBox::textColourId).withAlpha (0.7f));
+        g.strokePath (arrow, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    juce::Font getComboBoxFont (juce::ComboBox& box) override { return juce::Font (juce::FontOptions (juce::jlimit (11.0f, 13.0f, (float) box.getHeight() * 0.5f))); }
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        label.setBounds (8, 1, box.getWidth() - 28, box.getHeight() - 2);
+        label.setFont (getComboBoxFont (box));
     }
 };
 
@@ -2074,6 +2132,24 @@ public:
         slotCells[i]->setState (VoiceSlotCell::State::loaded);
     }
     void setSlotBoundKey (int i, const juce::String& key) { slotCells[i]->setBoundKey (key); }
+    void setSlotKeyLabel (int i, const juce::String& key) { slotCells[i]->setKeyLabel (key); }
+
+    // The PADS redesign: every slot on show in a cols x rows grid (no 1/2/3
+    // pages), and room in the header for the preset picker and a link.
+    void setGrid (int columns, int rowsIn)
+    {
+        gridColumns = juce::jmax (1, columns);
+        gridRows = juce::jmax (1, rowsIn);
+        for (auto* b : pageButtons) b->setVisible (false);
+        resized();
+    }
+    void setHeaderExtras (std::vector<std::pair<juce::Component*, int>> extras)   // component, width -- right to left
+    {
+        headerExtras = std::move (extras);
+        for (auto& [c, w] : headerExtras) addAndMakeVisible (c);
+        resized();
+    }
+    bool isGrid() const { return gridColumns > 0; }
     // SPEC_PERFORM_V2 GROUP F (103c): re-labels a slot WITHOUT touching its
     // loaded/empty state -- used to apply a name override on top of the
     // load-time filename-derived name, from VoiceEditorContent's rename.
@@ -2111,9 +2187,31 @@ public:
         // (voiceBankArea grew to match in SessionComponent::resized()), not
         // from the pad cells.
         auto headerRow = area.removeFromTop (30);
-        titleLabel.setBounds (headerRow.removeFromLeft (60));
+        titleLabel.setBounds (headerRow.removeFromLeft (isGrid() ? 78 : 60));
+        if (isGrid())
+        {
+            for (auto& [c, w] : headerExtras) { c->setBounds (headerRow.removeFromRight (w).reduced (2, 2)); headerRow.removeFromRight (4); }
+            area.removeFromTop (4);
+            const int gap = 6;
+            const int cw = (area.getWidth()  - (gridColumns - 1) * gap) / gridColumns;
+            const int ch = (area.getHeight() - (gridRows - 1) * gap) / gridRows;
+            for (int i = 0; i < slotCells.size(); ++i)
+            {
+                const int col = i % gridColumns, row = i / gridColumns;
+                slotCells[i]->setVisible (row < gridRows);
+                slotCells[i]->setBounds (area.getX() + col * (cw + gap), area.getY() + row * (ch + gap), cw, ch);
+            }
+            return;
+        }
         for (int p = 2; p >= 0; --p)
             pageButtons[p]->setBounds (headerRow.removeFromRight (46).reduced (2, 1));
+        headerRow.removeFromRight (6);
+        for (auto& [c, w] : headerExtras)   // FX: the textures drop-down and Get more, left of the pages
+        {
+            const int width = juce::jmin (w, headerRow.getWidth());
+            c->setBounds (headerRow.removeFromRight (width).reduced (2, 2));
+            headerRow.removeFromRight (4);
+        }
 
         area.removeFromTop (4);
 
@@ -2123,21 +2221,27 @@ public:
         // for "Pads currently too small": the same area 12 cramped cells
         // used to share is now shared by only 4).
         const int gap = 6;
-        const int cellW = (area.getWidth() - (kSlotsPerPage - 1) * gap) / kSlotsPerPage;
+        // a narrow panel (FX beside the PADS section) shows its page as 2 x 2
+        const int cols = area.getWidth() < area.getHeight() * 3 ? 2 : kSlotsPerPage;
+        const int rowsHere = kSlotsPerPage / cols;
+        const int cellW = (area.getWidth() - (cols - 1) * gap) / cols;
+        const int cellH = (area.getHeight() - (rowsHere - 1) * gap) / rowsHere;
         const int pageStart = activePage * kSlotsPerPage;
         for (int i = 0; i < slotCells.size(); ++i)
         {
             const bool onThisPage = i >= pageStart && i < pageStart + kSlotsPerPage;
             slotCells[i]->setVisible (onThisPage);
             if (! onThisPage) continue;
-            const int col = i - pageStart;
-            slotCells[i]->setBounds (area.getX() + col * (cellW + gap), area.getY(), cellW, area.getHeight());
+            const int n = i - pageStart;
+            slotCells[i]->setBounds (area.getX() + (n % cols) * (cellW + gap), area.getY() + (n / cols) * (cellH + gap), cellW, cellH);
         }
     }
 
 private:
     juce::Label titleLabel;
     juce::OwnedArray<juce::TextButton> pageButtons;
+    int gridColumns { 0 }, gridRows { 1 };   // 0 = the paged layout
+    std::vector<std::pair<juce::Component*, int>> headerExtras;
     int activePage { 0 };
     juce::OwnedArray<VoiceSlotCell> slotCells;
     std::array<bool, 12> slotLoaded {};
@@ -3857,6 +3961,7 @@ public:
         category = e.category;
         key      = e.key;
         favorite = e.favorite;
+        fromStore = e.tags.containsIgnoreCase ("amanorsac-store");
         hasCollection = e.collectionId.isNotEmpty();
         collectionColour = hasCollection ? collectionColorFor (e.collectionId) : juce::Colours::transparentBlack;
         repaint();
@@ -3974,6 +4079,17 @@ public:
             g.fillRoundedRectangle (badge.toFloat(), 4.0f);
             g.setColour (juce::Colour (0xffc7d2feu));   // light indigo -- reads as "data" against the dark badge
             g.drawText (bpmText, badge, juce::Justification::centred, false);
+        }
+        if (fromStore)   // the same STORE badge the SONGS list uses
+        {
+            juce::Font f (juce::FontOptions (9.0f, juce::Font::bold));
+            g.setFont (f);
+            auto badge = juce::Rectangle<int> (0, 0, juce::GlyphArrangement::getStringWidthInt (f, "STORE") + 10, 15)
+                             .withX (waveArea.getX() + 3).withY (waveArea.getY() + 3);
+            g.setColour (juce::Colour (0xff7c5cffu).withAlpha (0.9f));
+            g.fillRoundedRectangle (badge.toFloat(), 4.0f);
+            g.setColour (juce::Colours::white);
+            g.drawText ("STORE", badge, juce::Justification::centred, false);
         }
 
         area.removeFromTop (4);
@@ -4180,6 +4296,7 @@ private:
     bool selected    { false };
     bool dragStarted { false };
     bool hasCollection { false };
+    bool fromStore { false };   // a loop from a pack bought on amanorsac.studio
     juce::Colour collectionColour { juce::Colours::transparentBlack };
     LayoutMode mode  { LayoutMode::grid };
     std::vector<float> peaksMin, peaksMax;
@@ -4634,7 +4751,7 @@ public:
         // height (52px outer reduced by 4 top/bottom), matching the
         // convention already established across this app's other toolbars.
         auto toolbar = area.removeFromTop (52).reduced (12, 4);
-        titleLabel.setBounds (toolbar.removeFromLeft (70));
+        titleLabel.setVisible (false);   // the dock's own header already says LIBRARY
         importButton.setBounds (toolbar.removeFromRight (90));
         toolbar.removeFromRight (8);
         newFolderButton.setBounds (toolbar.removeFromRight (96));
@@ -4643,7 +4760,7 @@ public:
         toolbar.removeFromRight (4);
         gridViewButton.setBounds (toolbar.removeFromRight (44));
         toolbar.removeFromRight (8);
-        searchBox.setBounds (toolbar.removeFromRight (juce::jmax (240, toolbar.getWidth() / 2)));
+        searchBox.setBounds (toolbar);   // the whole of what is left: search is the main thing here
         toolbar.removeFromRight (8);
 
         // Phase 1.1 P2 "spacing": the category row moved to its OWN second
@@ -5857,6 +5974,8 @@ public:
         addChildComponent (panel);
         resized();
     }
+    void reloadCards() { refreshCards(); }   // the library changed underneath (a store pack arrived or left)
+    void showLoops() { categoryFilter = CategoryFilter::loops; for (auto* b : filterButtons) b->setToggleState (b->getButtonText() == "LOOPS", juce::dontSendNotification); refreshCards(); }
     void showSongs() { categoryFilter = CategoryFilter::songs; for (auto* b : filterButtons) b->setToggleState (b->getButtonText() == "SONGS", juce::dontSendNotification); refreshCards(); }
 private:
     CategoryFilter categoryFilter { CategoryFilter::all };
@@ -6065,6 +6184,7 @@ public:
         // only, wired once here and re-pushed wherever taggedBpm changes below.
         waveform.setAccentColour (accentColour);
         waveform.setBarGrid (taggedBpm, sampleRate);
+        lastPushedTag = taggedBpm;
         waveform.setGridDivisionsPerBar (16);   // owner: "grid should be on 1/16 by default"
         addAndMakeVisible (waveform);
 
@@ -6593,7 +6713,21 @@ public:
         syncScrollBarToView();   // width changed -> thumb proportions changed
     }
 
+    /** The row's tempo moved (+ / -, LOCK, a re-stretch landed): the clip's
+        tempo, its field and the grid follow it. Called at 15 Hz; cheap when
+        nothing changed. */
+    void syncTagFromRow()
+    {
+        if (std::abs (taggedBpm - lastPushedTag) < 0.001) return;
+        lastPushedTag = taggedBpm;
+        bpmField.setValue (taggedBpm);
+        refreshBpmLabel();
+        waveform.setBarGrid (taggedBpm, sampleRate);
+    }
+
 private:
+    double lastPushedTag { 0.0 };
+
     void timerCallback() override
     {
         refreshPreviewButtonState();
@@ -8045,6 +8179,8 @@ public:
             b->setLookAndFeel (&tactileButtonLookAndFeel());
             addAndMakeVisible (b);
             navButtons.add (b);
+            // iPhone/iPad: no store here, only the account's own library (ezamano::storeBrowsingAllowed)
+            if (juce::String (item.label) == "STORE" && ! ezamano::storeBrowsingAllowed()) b->setButtonText ("ACCOUNT");
         }
 
         // UI_SPEC_PERFORM.md §2.2: Play is now ONE button that changes its
@@ -8256,6 +8392,55 @@ public:
         };
         performView.addAndMakeVisible (padPanel);
 
+        // The PADS redesign: twelve key pads in two rows, coloured round the
+        // keys, the pad sound chosen in the header; then TEXTURES and LOOPS.
+        for (int k = 0; k < 12; ++k)
+        {
+            padPanel.setSlotKeyLabel (k, padKeyLabel (k));
+            padPanel.setSlotAccentColour (k, true, padKeyColour (k));
+        }
+        padPanel.setGrid (6, 2);
+        padPresetBox.onChange = [this] { loadPadPreset (padPresetBox.getSelectedItemIndex()); };
+        morePadsButton.setButtonText ("Get more");
+        morePadsButton.setLookAndFeel (&tactileButtonLookAndFeel());
+        morePadsButton.onClick = [] { juce::URL (juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser(); };
+        {
+            std::vector<std::pair<juce::Component*, int>> extras;
+            if (ezamano::storeBrowsingAllowed()) extras.push_back ({ &morePadsButton, 88 });   // iPhone/iPad: no store links
+            extras.push_back ({ &padPresetBox, 170 });
+            padPanel.setHeaderExtras (extras);
+        }
+        fxSetBox.onChange = [this] { loadFxSet (fxSetBox.getSelectedItemIndex()); };
+        moreFxButton.setButtonText ("Get more");
+        moreFxButton.setLookAndFeel (&tactileButtonLookAndFeel());
+        moreFxButton.onClick = [] { juce::URL (juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser(); };
+        {
+            std::vector<std::pair<juce::Component*, int>> extras;
+            if (ezamano::storeBrowsingAllowed()) extras.push_back ({ &moreFxButton, 88 });
+            extras.push_back ({ &fxSetBox, 150 });
+            fxPanel.setHeaderExtras (extras);
+        }
+        scanFxSets();
+        scanPadPresets();
+        juce::Timer::callAfterDelay (2500, [safe = juce::Component::SafePointer<SessionComponent> (this)]
+        {
+            if (safe == nullptr) return;
+            auto fxThen = [safe]
+            {
+                if (safe == nullptr) return;
+                bool anyFx = false;
+                for (auto& v : safe->fxBank.voices) anyFx = anyFx || v.loaded;
+                if (! anyFx && ! safe->fxSets.empty()) safe->loadFxSet (0);   // the project's own FX stay
+            };
+            bool anyPad = false;
+            for (auto& v : safe->padBank.voices) anyPad = anyPad || v.loaded;
+            if (anyPad || safe->padPresets.empty()) { fxThen(); return; }   // the project's own pads stay
+            int pick = 0;
+            for (size_t i = 0; i < safe->padPresets.size(); ++i)
+                if (safe->padPresets[i].name.containsIgnoreCase ("Bora")) pick = (int) i;
+            safe->loadPadPreset (pick, fxThen);
+        });
+
         // Milestone 9: FX -- the identical VoiceBank<12> type, non-exclusive
         // (PRD §9 states no such constraint, unlike Pads). "One-shots fire
         // and end; loops toggle" (PRD §9): a non-looping slot always
@@ -8375,7 +8560,7 @@ public:
                 if (roots.isEmpty() && settings->getValue ("songsFolder").isNotEmpty()) roots.add (settings->getValue ("songsFolder"));   // the single-folder setting this grew from
             }
             roots.removeEmptyStrings();
-            if (roots.isEmpty() && juce::File ("F:/Stems").isDirectory()) roots.add ("F:/Stems");   // the owner's drive, first run
+            if (productpaths::privateProfile() && roots.isEmpty() && juce::File ("F:/Stems").isDirectory()) roots.add ("F:/Stems");   // the owner's own drive, private profile only
             songsBrowser->setRoots (roots);
             songsBrowser->setStoreSongs (installedStoreSongs());
             if (! roots.isEmpty()) libraryTab->showSongs();   // the owner's songs are what the LIBRARY opens on
@@ -8537,13 +8722,11 @@ public:
         // everything after, happens here.
         storeShowcase->onOpenCreators = [this] { showStorePage (StorePage::creators); };
         storeShowcase->onSignIn       = [this] { showStorePage (StorePage::mySongs); };
-        storeShowcase->onBuyCredits   = [this] { juce::URL (juce::String (ezamano::kSiteUrl) + "/store/credits").launchInDefaultBrowser();
-                                                 showToast ("Buy credits on amanorsac.studio -- your balance updates when you come back"); };
-        storeShowcase->onRefresh      = [this] { refreshStore (true); };
+        storeShowcase->onBuyCredits   = [this] { showToast ("Buy it on amanorsac.studio -- it appears in your library when you come back"); };
+        storeShowcase->onRefresh      = [this] { storeRefreshAsked = true; refreshStore (true); };
         storeShowcase->onInstall      = [this] (const juce::String& id) { installStoreVersion (id); };
         storeShowcase->onOpenSong     = [this] (const juce::String& id) { openInstalledSong (id); };
         storeShowcase->onFetchImage   = [this] (const juce::String& url, std::function<void (juce::Image)> cb) { storeClient.fetchImage (url, std::move (cb)); };
-        storeShowcase->onSpend        = [this] (const juce::String& id, bool rent) { spendStoreCredits (id, rent); };
         storeView.addAndMakeVisible (*storeShowcase);
         storeBackButton.onClick = [this] { showStorePage (StorePage::showcase); };
         storeView.addChildComponent (storeBackButton);
@@ -8551,7 +8734,7 @@ public:
         mySongsPanel->onInstall = [this] (const juce::String& id) { installStoreVersion (id); };
         mySongsPanel->onOpen    = [this] (const juce::String& id) { openInstalledSong (id); };
         storeView.addChildComponent (*mySongsPanel);
-        storeAccountButton.setButtonText ("My songs");
+        storeAccountButton.setButtonText ("Your library");
         storeAccountButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7c5cff));
         storeAccountButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
         storeAccountButton.onClick = [this] { showStorePage (StorePage::mySongs); };
@@ -8571,7 +8754,7 @@ public:
             }
         });
         refreshStoreButtons();
-        showStorePage (StorePage::showcase);
+        showStorePage (ezamano::storeBrowsingAllowed() ? StorePage::showcase : StorePage::mySongs);
 
         // PLAYBACK: the performance screen. It owns no state -- see
         // PlaybackView.h -- everything comes through the PlaybackHost
@@ -8592,10 +8775,11 @@ public:
 
         addAndMakeVisible (toast);
 
-        // Owner: "a simpler Android and iPhone UI." On a phone the whole
-        // window is this one screen (PhoneView.h); everything else stays
-        // built but hidden, so the engine and the rules are the same.
-        if (ezphone::isPhone())
+        // Owner: "I want the mobile version to be the same as the PC, just
+        // small edits to fit." A phone now shows these same screens, drawn
+        // smaller in landscape (PhoneScaler, below). The separate one-column
+        // phone screen (PhoneView.h) is no longer made.
+        if (false)
         {
             phoneView = std::make_unique<ezphone::PhoneView> (*this);
             phoneView->onOpenSongs = [this] { showPhoneSongs (true); };
@@ -9869,7 +10053,8 @@ public:
         options.dialogTitle = "Settings";
         options.content.setOwned (content);
         options.escapeKeyTriggersCloseButton = true;
-        options.useNativeTitleBar = true;
+        options.useNativeTitleBar = false;   // the app's own dark bar, not a white Windows one
+        options.dialogBackgroundColour = juce::Colour (0xff0c0c17);
         options.resizable = false;
         settingsDialog = options.launchAsync();
     }
@@ -9930,6 +10115,202 @@ public:
         while (voice.isActive() && juce::Time::getMillisecondCounter() < until) juce::Thread::sleep (1);
     }
 
+    //== PADS: key pads, textures and loops ========================================
+    // Pad sounds live in folders: <Documents>/Amanorsac Studio/PerformLive/Pads
+    // (and a Pads folder shipped beside the app). Each pad sound is a folder of
+    // twelve files named by key ("Annuj_Bora_C.flac" ... "_Bb", "_B"; sharps
+    // work too); Pads/Textures and Pads/Loops hold the other two rows. Pad
+    // packs from the store will land in the same place.
+    static const char* padKeyFlat (int k)  { static const char* n[] { "C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B" }; return n[k]; }
+    static const char* padKeySharp (int k) { static const char* n[] { "C","C#","D","D#","E","F","F#","G","G#","A","A#","B" }; return n[k]; }
+    static juce::String padKeyLabel (int k) { static const char* n[] { "C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B" }; return n[k]; }
+    static juce::Colour padKeyColour (int k) { return juce::Colour::fromHSV ((float) k / 12.0f, 0.62f, 0.88f, 1.0f); }   // a colour wheel round the keys
+
+    static std::vector<juce::File> padRoots()
+    {
+        // The app ships with no sounds: pads and FX come from the store (see
+        // installedStorePacks). This folder is for a performer's own.
+        return { productpaths::userContent().getChildFile ("Pads") };
+    }
+    bool isPadSoundFile (const juce::File& f)
+    {
+        for (const auto& root : padRoots()) if (f.isAChildOf (root)) return true;
+        if (const auto id = ezamano::versionIdOfFile (f); id.isNotEmpty())   // a pad or FX pack from the store
+        {
+            auto it = storePackLane.find (id);
+            if (it == storePackLane.end())
+            {
+                const auto m = ezamano::readSavedManifest (id);
+                it = storePackLane.emplace (id, m && m->isPack() ? m->lane : juce::String()).first;
+            }
+            return it->second == "pads" || it->second == "fx" || it->second == "textures";
+        }
+        return false;
+    }
+    std::map<juce::String, juce::String> storePackLane;   // version id -> lane, for packs seen on disk
+
+    /** "C", "c#", "Db", "F# major", "Bbm" -> 0..11, else -1. */
+    static int padKeyIndex (juce::String key)
+    {
+        key = key.trim().upToFirstOccurrenceOf (" ", false, false);
+        if (key.isEmpty()) return -1;
+        auto note = key.substring (0, 1).toUpperCase();
+        if (key.length() > 1 && (key[1] == '#' || key[1] == 'b')) note << key[1];
+        for (int k = 0; k < 12; ++k)
+            if (note == padKeyFlat (k) || note == padKeySharp (k)) return k;
+        return -1;
+    }
+
+    /** Installed, playable store packs on `lane` ("pads" / "fx"), by title. */
+    std::vector<ezamano::Manifest> installedStorePacks (const juce::String& lane) const
+    {
+        std::vector<ezamano::Manifest> out;
+        for (const auto& dir : ezamano::storeRoot().findChildFiles (juce::File::findDirectories, false))
+        {
+            if (! ezamano::versionIdLooksValid (dir.getFileName())) continue;
+            const auto m = ezamano::readSavedManifest (dir.getFileName());
+            if (! m || ! m->isPack() || (m->lane != lane && ! (lane == "fx" && m->lane == "textures"))) continue;   // textures live in FX too
+            if (! ezamano::licenceStateOf (*m).playable() || dir.getChildFile ("revoked").existsAsFile()) continue;
+            out.push_back (*m);
+        }
+        std::sort (out.begin(), out.end(), [] (const ezamano::Manifest& a, const ezamano::Manifest& b) { return a.title.compareNatural (b.title) < 0; });
+        return out;
+    }
+
+    void scanPadPresets()
+    {
+        padPresets.clear();
+        std::set<juce::String> seen;
+        for (const auto& root : padRoots())
+            for (const auto& dir : root.findChildFiles (juce::File::findDirectories, false))
+            {
+                const auto name = dir.getFileName();
+                if (name.equalsIgnoreCase ("Textures") || name.equalsIgnoreCase ("Loops") || ! seen.insert (name.toLowerCase()).second) continue;
+                PadPreset p;
+                p.name = name;
+                int found = 0;
+                for (const auto& file : dir.findChildFiles (juce::File::findFiles, false))
+                {
+                    if (formatManager.findFormatForFileExtension (file.getFileExtension()) == nullptr) continue;
+                    const auto stem = file.getFileNameWithoutExtension();
+                    for (int k = 0; k < 12; ++k)
+                        for (const char* key : { padKeyFlat (k), padKeySharp (k) })
+                        {
+                            const juce::String suffix (key);
+                            if (p.files[(size_t) k] != juce::File() || stem.length() <= suffix.length() || ! stem.endsWith (suffix)) continue;
+                            if (! juce::String ("_- ").containsChar (stem[stem.length() - suffix.length() - 1])) continue;
+                            p.files[(size_t) k] = file;
+                            ++found;
+                        }
+                }
+                if (found > 0) padPresets.push_back (p);
+            }
+        // pad packs bought on amanorsac.studio: one file per key, the key from
+        // the store's own "key" field, else the end of the sound's name
+        for (const auto& m : installedStorePacks ("pads"))
+        {
+            if (! seen.insert (m.title.toLowerCase()).second) continue;
+            PadPreset p;
+            p.name = m.title;
+            int found = 0;
+            for (const auto& t : m.tracks)
+            {
+                int k = padKeyIndex (t.key);
+                if (k < 0) k = padKeyIndex (t.name.fromLastOccurrenceOf (" ", false, false).fromLastOccurrenceOf ("_", false, false).fromLastOccurrenceOf ("-", false, false));
+                const auto file = ezamano::versionFolder (m.versionId).getChildFile (t.fileName());
+                if (k < 0 || p.files[(size_t) k] != juce::File() || ! file.existsAsFile()) continue;
+                p.files[(size_t) k] = file;
+                ++found;
+            }
+            if (found > 0) padPresets.push_back (p);
+        }
+        std::sort (padPresets.begin(), padPresets.end(), [] (const PadPreset& a, const PadPreset& b) { return a.name.compareNatural (b.name) < 0; });
+        padPresetBox.clear (juce::dontSendNotification);
+        for (size_t i = 0; i < padPresets.size(); ++i) padPresetBox.addItem (padPresets[i].name, (int) i + 1);
+        padPresetBox.setTextWhenNothingSelected (padPresets.empty() ? "Get pads from the store" : "Choose a pad sound");
+    }
+
+    void loadPadPreset (int index, std::function<void()> afterwards = {})
+    {
+        if (index < 0 || index >= (int) padPresets.size()) return;
+        const auto preset = padPresets[(size_t) index];
+        padPresetBox.setSelectedItemIndex (index, juce::dontSendNotification);
+        std::vector<PreloadItem> items;
+        for (const auto& file : preset.files) if (file.existsAsFile()) items.push_back ({ file, false, preset.name });
+        preloadThen (std::move (items), "Loading " + preset.name, [this, preset, afterwards]
+        {
+            for (int k = 0; k < 12; ++k)
+            {
+                loadVoiceClip (padBank, padPanel, padFilePaths, ezaction::padAction (k), k, preset.files[(size_t) k]);
+                padAssetIds[(size_t) k] = {};
+            }
+            showToast ("Pads: " + preset.name + " -- tap a key to play, tap another to move");
+            if (afterwards) afterwards();
+        });
+    }
+
+    /** FX's drop-down: each folder in Pads/Textures is a set (store packs
+        land there too); files loose in Pads/Textures are the "Textures" set. */
+    void scanFxSets()
+    {
+        fxSets.clear();
+        std::set<juce::String> seen;
+        auto audioIn = [this] (const juce::File& dir)
+        {
+            std::vector<juce::File> out;
+            auto files = dir.findChildFiles (juce::File::findFiles, false);
+            files.sort();
+            for (const auto& file : files)
+                if (formatManager.findFormatForFileExtension (file.getFileExtension()) != nullptr && out.size() < 12) out.push_back (file);
+            return out;
+        };
+        for (const auto& root : padRoots())
+        {
+            const auto dir = root.getChildFile ("Textures");
+            if (auto loose = audioIn (dir); ! loose.empty() && seen.insert ("textures").second) fxSets.push_back ({ "Textures", loose });
+            for (const auto& sub : dir.findChildFiles (juce::File::findDirectories, false))
+                if (auto files = audioIn (sub); ! files.empty() && seen.insert (sub.getFileName().toLowerCase()).second)
+                    fxSets.push_back ({ sub.getFileName(), files });
+        }
+        // FX bought on amanorsac.studio are single sounds: together they are one set
+        {
+            FxSet mine { kStoreFxSetName, {} };
+            for (const auto& m : installedStorePacks ("fx"))
+                for (const auto& t : m.tracks)
+                    if (const auto file = ezamano::versionFolder (m.versionId).getChildFile (t.fileName()); file.existsAsFile() && mine.files.size() < 12)
+                        mine.files.push_back (file);
+            if (! mine.files.empty()) fxSets.push_back (mine);
+        }
+        fxSetBox.clear (juce::dontSendNotification);
+        for (size_t i = 0; i < fxSets.size(); ++i) fxSetBox.addItem (fxSets[i].name, (int) i + 1);
+        fxSetBox.setTextWhenNothingSelected (fxSets.empty() ? "Get FX from the store" : "Choose FX");
+    }
+
+    static constexpr const char* kStoreFxSetName = "My store FX";
+
+    /** Fills FX with a set: its sounds from slot 1, the slots after it emptied. */
+    void loadFxSet (int index)
+    {
+        if (index < 0 || index >= (int) fxSets.size()) return;
+        const auto set = fxSets[(size_t) index];
+        fxSetBox.setSelectedItemIndex (index, juce::dontSendNotification);
+        std::vector<PreloadItem> items;
+        for (const auto& file : set.files) items.push_back ({ file, false, set.name });
+        preloadThen (std::move (items), "Loading " + set.name, [this, set]
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+                if (i < (int) set.files.size())
+                {
+                    loadVoiceClip (fxBank, fxPanel, fxFilePaths, ezaction::fxAction (i), i, set.files[(size_t) i]);
+                    fxAssetIds[(size_t) i] = {};
+                }
+                else if (fxBank.voices[(size_t) i].loaded) clearVoiceSlot (false, i);
+            }
+            showToast ("FX: " + set.name + " -- tap one to start it, tap again to fade it out");
+        });
+    }
+
     void loadVoiceClip (ezdeck::VoiceBank<12>& bank, VoiceBankPanel& panel, std::array<juce::String, 12>& filePaths,
                         ezaction::ActionId action, int idx, const juce::File& file)
     {
@@ -9978,6 +10359,31 @@ public:
         // (see OneShotVoice::setFileSampleRate). Decks got the same fix in
         // round 4; pads never had any conversion at all.
         voice.setFileSampleRate (fileSampleRate);
+        if (&bank == &padBank)
+        {
+            if (isPadSoundFile (file))   // a key pad: swells in, loops without a seam, crossfades to the next key
+            {
+                voice.loop = true;
+                voice.fadeInSamples = (int) (0.30 * fileSampleRate);
+                voice.loopCrossfadeSamples = (int) (1.5 * fileSampleRate);
+                voice.setReleaseSeconds (1.4);
+            }
+            else { voice.loopCrossfadeSamples = 0; voice.setReleaseSeconds (0.0); }
+        }
+        else if (&bank == &fxBank)
+        {
+            if (isPadSoundFile (file))   // a texture: fades in, loops without a seam, fades out
+            {
+                voice.loop = true;
+                voice.gain = 0.8f;
+                voice.fadeInSamples = (int) (1.2 * fileSampleRate);
+                voice.loopCrossfadeSamples = (int) (2.0 * fileSampleRate);
+                voice.setReleaseSeconds (1.8);
+                static const juce::uint32 tints[] { 0xff2bb5a3, 0xff3b82f6, 0xff8b5cf6, 0xffd9469b, 0xffe8892b, 0xff58b947 };
+                panel.setSlotAccentColour (idx, true, juce::Colour (tints[(size_t) idx % 6]));
+            }
+            else { voice.loopCrossfadeSamples = 0; voice.fadeInSamples = 0; voice.setReleaseSeconds (0.0); }
+        }
         filePaths[(size_t) idx] = file.getFullPathName();
 
         const double durationSeconds = fileSampleRate > 0.0 ? (double) lengthSamples / fileSampleRate : 0.0;
@@ -10240,13 +10646,7 @@ public:
         const int flat = flatDeckIndexForSlot (slot);
         // the row played from the grid gets the click/guide (see rebuildGuideSchedule)
         if (guideRowOverride != flat) { guideRowOverride = flat; rebuildGuideSchedule(); }
-        if (auto t = deckTempoOverride[(size_t) flat]; t.has_value() && *t > 0.0
-             && std::abs (*t - masterTempo.bpm) > 0.01)
-        {
-            masterTempo.bpm = *t;
-            session.setTempo (masterTempo);
-            if (tempoLockEnabled) reWarpDeckToEffectiveTempo (flat);
-        }
+        if (! transportRunning.load()) { rowBecameActive (flat); lastSeenActiveDeck = flat; }   // stopped: its tempo before bar 1 (playing: when the switch lands)
         // Owner round 4 "always start row from beginning": starting from a
         // stopped transport rewinds the master clock too (bar 1, beat 1),
         // so the row starts phase-locked instead of at whatever mid-bar
@@ -11877,8 +12277,25 @@ public:
     {
         if (fileName.length() > 33 && fileName[32] == '_'
              && fileName.substring (0, 32).containsOnly ("0123456789abcdefABCDEF"))
-            return fileName.substring (33);
-        return fileName;
+            return prettyName (fileName.substring (33));
+        return prettyName (fileName);
+    }
+
+    /** "MORNING_BIRDS" -> "Morning Birds", "space-explorer-g6" -> "Space Explorer G6",
+        "Loop1-135bpm" -> "Loop1 135bpm". Names with real capitals and spaces are left alone. */
+    static juce::String prettyName (const juce::String& raw)
+    {
+        auto s = raw.replaceCharacters ("_", " ").trim();
+        if (! s.containsChar (' ')) s = s.replaceCharacters ("-", " ");
+        while (s.contains ("  ")) s = s.replace ("  ", " ");
+        const bool shouting = s == s.toUpperCase() && s.containsAnyOf ("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        const bool whisper  = s == s.toLowerCase();
+        if (! shouting && ! whisper) return s;
+        juce::StringArray words;
+        words.addTokens (s.toLowerCase(), " ", "");
+        for (auto& w : words)
+            if (w.isNotEmpty() && ! w.endsWith ("bpm")) w = w.substring (0, 1).toUpperCase() + w.substring (1);
+        return words.joinIntoString (" ");
     }
 
     //== decoding, off the message thread ========================================
@@ -12178,11 +12595,18 @@ public:
             }
             if (tag > 0.0)
             {
+                // a loop with a known tempo is whole bars long: the NEAREST
+                // whole number of bars of the file (a 4.85 s loop at 99 BPM is
+                // 2 bars), never floored after trimming its tail -- that cut
+                // the last hit off any loop whose final note dies away
                 const int bpb = session.decks[(size_t) deckIdx].beatsPerBar > 0
                                   ? session.decks[(size_t) deckIdx].beatsPerBar : 4;
-                const int barSamples = (int) std::llround ((60.0 / tag) * bpb * fileSampleRate);
-                if (barSamples > 0 && loopEnd >= barSamples)
-                    loopEnd = (loopEnd / barSamples) * barSamples;
+                const double barSamples = (60.0 / tag) * bpb * fileSampleRate;
+                if (barSamples > 0.0)
+                {
+                    const double bars = std::max (1.0, std::round ((double) lengthSamples / barSamples));
+                    loopEnd = (int) std::min ((double) lengthSamples, std::round (bars * barSamples));
+                }
             }
             if (loopEnd > 0 && loopEnd < lengthSamples)
                 layer.setRegionLengthClamped (loopEnd);
@@ -12268,27 +12692,8 @@ public:
         showToast (deckLabel (flat) + " layer " + juce::String (l + 1) + ": loaded from Library");
         repaint();
 
-        // Phase 1.1 P6 "Pad Relationships": "assigning a Loop automatically
-        // triggers a Pad (default one-loop-to-one-pad assignment only)."
-        // Scoped to this exact gesture -- dragging/loading a Library asset
-        // onto a deck IS "assigning a Loop" -- not promptReplaceAudio()'s
-        // deck context-menu path, which replaces an EXISTING layer's audio
-        // rather than freshly assigning one. Same category substring
-        // convention passesCategoryFilter() already uses ("loop"
-        // case-insensitive). First empty pad slot only (the "default
-        // one-...-only" reading); the user can Clear/Replace that pad
-        // afterward exactly as any other pad (Phase 1.1 P6 part 1) --
-        // satisfies "user may change it later" without extra state.
-        if (auto entry = libraryManager.findById (assetId); entry.has_value() && entry->category.containsIgnoreCase ("loop"))
-        {
-            for (int p = 0; p < 12; ++p)
-            {
-                if (padBank.voices[(size_t) p].loaded) continue;
-                loadVoiceClip (padBank, padPanel, padFilePaths, ezaction::padAction (p), p, file);
-                showToast ("Loop also assigned to Pad " + juce::String (p + 1));
-                break;
-            }
-        }
+        // (A loop used to be copied onto the first empty pad too; the pads
+        // are the 12 keys now, so it isn't.)
     }
 
     // SPEC_PERFORM_V2 GROUP G: "a pack loaded to a row fills that row's
@@ -12885,12 +13290,7 @@ public:
         if (tapTimestamps.size() > 32) tapTimestamps.erase (tapTimestamps.begin());
 
         const double bpm = computeTapTempo (tapTimestamps);
-        if (bpm > 0.0)
-        {
-            masterTempo.bpm = juce::jlimit (20.0, 999.0, bpm);
-            session.setTempo (masterTempo);
-            if (tempoLockEnabled) reWarpDeckToEffectiveTempo (session.activeDeck());
-        }
+        if (bpm > 0.0) setSessionTempo (bpm);   // the row in hand follows, like + / -
     }
 
     //== tempo lock + per-deck override (M4-T6, live re-warp wired in M4-T8) ===
@@ -13309,13 +13709,7 @@ public:
                 if (result == 1)
                 {
                     const double v = aw->getTextEditorContents ("bpm").trim().getDoubleValue();
-                    if (v > 0.0)
-                    {
-                        masterTempo.bpm = juce::jlimit (1.0, 999.0, v);
-                        session.setTempo (masterTempo);
-                        showToast ("Master tempo set to " + juce::String (masterTempo.bpm, 1) + " BPM");
-                        repaint();
-                    }
+                    if (v > 0.0) setSessionTempo (v);   // the row in hand follows, like + / -
                 }
                 delete aw;
             }), false);
@@ -13398,10 +13792,12 @@ public:
         double toBpm { 0.0 };
         double scale { 1.0 };          // new buffer length / the length now playing (set when staged)
         bool   stemMode { true };
+        int    beatsPerBar { 4 };      // a loop's length is whole bars of this metre
         bool   setsPlayAt { false };   // + / -: the row's play-at tempo becomes toBpm when it lands
         std::array<juce::String, ezdeck::kNumLayers> files;
         std::array<std::vector<float>, ezdeck::kNumLayers> left, right;
         std::array<int, ezdeck::kNumLayers> region {};
+        std::array<int64_t, ezdeck::kNumLayers> sourceLength {};   // samples, as read from the file
         std::array<bool, ezdeck::kNumLayers> done {};
         std::shared_ptr<SongTrack> click, guide;
     };
@@ -13423,9 +13819,89 @@ public:
     int tempoTargetDeck() const
     {
         if (transportRunning.load()) return session.activeDeck();
-        if (const int s = currentSongDeck(); s >= 0) return s;
+        // stopped: PLAYBACK and the phone screen show the cued song; PERFORM
+        // shows the grid, where the selected row is the one in hand
+        const bool songScreen = activeNavIndex == kNavPlayback || (phoneView != nullptr && phoneView->isVisible());
+        if (songScreen) if (const int s = currentSongDeck(); s >= 0) return s;
         return session.activeDeck();
     }
+
+    //== ONE TEMPO ===============================================================
+    // The number at the top is the tempo of the row in hand. Two rules:
+    //
+    //   1. A row that knows its tempo brings it: select or launch it and the
+    //      top shows that row's tempo (the one it was last played at, else
+    //      its original, i.e. as recorded). With LOCK on it is the other way
+    //      round: the top stays and the row is stretched to it.
+    //   2. Changing the top tempo -- + / -, TAP, typing it -- changes that
+    //      row: loops and stems alike are re-stretched from their files to
+    //      the new tempo (pitch kept), at the next bar when playing. A row
+    //      with no known tempo can't be stretched, so only the click moves.
+    //
+    // Loops and stems differ in what the stretch means, not in whether it
+    // happens: a stem plays once at its full (scaled) length; a loop keeps
+    // its whole-bar loop point, scaled, so it stays N bars at any tempo.
+
+    bool rowCanFollowTempo (int d) const
+    {
+        if (d < 0 || d >= kNumDecks || ! deckSourceBpm[(size_t) d].has_value()) return false;
+        for (const auto& layer : session.decks[(size_t) d].layers) if (layer.loaded) return true;
+        return false;
+    }
+
+    /** Rule 1. Called whenever the active row is seen to have changed. */
+    void rowBecameActive (int d)
+    {
+        if (! rowCanFollowTempo (d)) return;   // nothing of its own: the top tempo stays
+        if (! tempoLockEnabled)
+        {
+            const double bpm = requestedTempo[(size_t) d] > 0.0 ? requestedTempo[(size_t) d] : deckBpm (d);
+            if (bpm > 0.0 && std::abs (bpm - masterTempo.bpm) > 0.01)
+            {
+                masterTempo.bpm = bpm;
+                session.setTempo (masterTempo);
+            }
+        }
+        reWarpDeckToEffectiveTempo (d);   // no-op when its audio is already at that tempo
+        repaint();
+    }
+
+    /** Rule 2. Every way of changing the top tempo comes through here. */
+    void setSessionTempo (double bpm)
+    {
+        const double target = juce::jlimit (30.0, 300.0, std::round (bpm * 10.0) / 10.0);
+        const int d = tempoTargetDeck();
+        if (! rowCanFollowTempo (d))
+        {
+            masterTempo.bpm = target;
+            session.setTempo (masterTempo);
+            bool anyLoaded = false;
+            if (d >= 0 && d < kNumDecks) for (const auto& layer : session.decks[(size_t) d].layers) anyLoaded = anyLoaded || layer.loaded;
+            showToast ("Tempo " + juce::String (target, 1) + " BPM"
+                       + (anyLoaded ? juce::String (" -- this row's own tempo isn't known (row menu > Detect tempo), so its audio stays as it is")
+                                    : juce::String()));
+            repaint();
+            return;
+        }
+        if (std::abs (target - sessionTempoHeadingFor (d)) < 0.01) return;
+        const bool live = transportRunning.load() && session.activeDeck() == d;
+        if (! live) { masterTempo.bpm = target; session.setTempo (masterTempo); }   // stopped: the top moves at once; playing: at the bar
+        startTempoRender (d, target, true);
+        showToast (deckLabel (d) + ": tempo " + juce::String (target, 1) + " BPM" + (live ? juce::String (" at the next bar") : juce::String()));
+        repaint();
+    }
+
+    /** Where row d's tempo is, or is heading. */
+    double sessionTempoHeadingFor (int d) const
+    {
+        return requestedTempo[(size_t) d] > 0.0 ? requestedTempo[(size_t) d]
+             : deckTempoOverride[(size_t) d].has_value() ? *deckTempoOverride[(size_t) d]
+             : deckBufferBpm[(size_t) d] > 0.0 ? deckBufferBpm[(size_t) d]
+             : deckSourceBpm[(size_t) d].value_or (masterTempo.bpm);
+    }
+
+    int lastSeenActiveDeck { -1 };
+    int storeBeatTicks { 0 };
 
     /** PLAYBACK's tempo readout: where a change is heading. */
     double pendingTempoBpm() const override
@@ -13438,33 +13914,8 @@ public:
     void nudgeTempo (double delta) override
     {
         const int d = tempoTargetDeck();
-        if (d < 0 || d >= kNumDecks) return;
-
-        bool anyLoaded = false;
-        for (const auto& layer : session.decks[(size_t) d].layers) anyLoaded = anyLoaded || layer.loaded;
-        if (! anyLoaded || ! deckSourceBpm[(size_t) d].has_value())
-        {
-            // nothing to stretch: the master tempo moves (the metronome follows it)
-            masterTempo.bpm = juce::jlimit (30.0, 300.0, std::round ((masterTempo.bpm + delta) * 10.0) / 10.0);
-            session.setTempo (masterTempo);
-            showToast ("Tempo " + juce::String (masterTempo.bpm, 1) + " BPM"
-                       + (anyLoaded ? juce::String (" -- set this row's original tempo (row menu > Detect tempo) so its audio follows")
-                                    : juce::String()));
-            repaint();
-            return;
-        }
-
-        const double current = requestedTempo[(size_t) d] > 0.0 ? requestedTempo[(size_t) d]
-                             : deckTempoOverride[(size_t) d].has_value() ? *deckTempoOverride[(size_t) d]
-                             : deckBufferBpm[(size_t) d] > 0.0 ? deckBufferBpm[(size_t) d]
-                             : *deckSourceBpm[(size_t) d];
-        const double target = juce::jlimit (30.0, 300.0, std::round ((current + delta) * 10.0) / 10.0);
-        if (std::abs (target - current) < 0.01) return;
-
-        startTempoRender (d, target, true);
-        showToast (deckLabel (d) + ": tempo " + juce::String (target, 1) + " BPM"
-                   + (transportRunning.load() && session.activeDeck() == d ? juce::String (" at the next bar") : juce::String()));
-        repaint();
+        const double current = rowCanFollowTempo (d) ? sessionTempoHeadingFor (d) : masterTempo.bpm;
+        setSessionTempo (current + delta);
     }
 
     // Stability audit: every + / - press, key repeat and tap used to start a
@@ -13513,6 +13964,7 @@ public:
         job->toBpm = toBpm;
         job->setsPlayAt = setsPlayAt;
         job->stemMode = session.decks[(size_t) d].mode == ezdeck::DeckMode::stem;
+        job->beatsPerBar = session.decks[(size_t) d].beatsPerBar > 0 ? session.decks[(size_t) d].beatsPerBar : 4;
         for (int l = 0; l < ezdeck::kNumLayers; ++l)
             if (session.decks[(size_t) d].layers[(size_t) l].loaded) job->files[(size_t) l] = layerFilePaths[(size_t) d][(size_t) l];
         const juce::String clickPath = songClickTrack[(size_t) d] != nullptr ? songClickTrack[(size_t) d]->filePath : juce::String();
@@ -13566,6 +14018,7 @@ public:
             juce::AudioBuffer<float> dest (chans, stereo ? 2 : 1, len);
             reader->read (&dest, 0, len, 0, true, stereo);
             if (rate <= 0.0) rate = reader->sampleRate;
+            job.sourceLength[(size_t) l] = len;
             longest = std::max (longest, (size_t) len);
             if (stale()) return;
         }
@@ -13596,7 +14049,14 @@ public:
             return t;
         };
 
-        if (job.stemMode)
+        // Owner: "you're cutting away some of the loop -- the way you treat
+        // loops should be different from stems." Both now stretch the same
+        // way (Stretch.h: the whole file, pitch kept, no slicing gaps). A
+        // loop then gets its loop point: the whole bars it is at its own
+        // tempo (rounded to the nearest bar, never cut down), times the
+        // stretch -- so a 2-bar loop is exactly 2 bars at every tempo. The
+        // old beat slicer re-fitted every loop to "4 bars" and could halve
+        // it or cut its last hits off.
         {
             // one plan for the whole song, from a mix of every stem, so they stay locked
             std::vector<float> mix (longest, 0.0f);
@@ -13642,31 +14102,16 @@ public:
                 (isGuide ? job.guide : job.click) = makeTrack (path, std::move (out), trackRate);
             }
         }
-        else
-        {
-            // a loop: the beat slicer, then fitted to whole bars
+        if (! job.stemMode)
             for (int l = 0; l < ezdeck::kNumLayers; ++l)
             {
-                if (inL[(size_t) l].empty()) continue;
-                if (stale()) return;
-                auto warped = ezdsp::reWarpLayer (inL[(size_t) l], inR[(size_t) l], rate, original, job.toBpm);
-                if (warped.left.empty()) continue;
-                job.left[(size_t) l]   = std::move (warped.left);
-                job.right[(size_t) l]  = std::move (warped.right);
-                job.region[(size_t) l] = warped.regionLength;
-                job.done[(size_t) l]   = true;
+                if (! job.done[(size_t) l]) continue;
+                const double barSeconds = 60.0 / original * (double) job.beatsPerBar;
+                const double seconds = (double) job.sourceLength[(size_t) l] / rate;
+                const double bars = std::max (1.0, std::round (seconds / barSeconds));
+                const auto region = (int) std::llround (bars * barSeconds * rate * scale);
+                job.region[(size_t) l] = region < (int) job.left[(size_t) l].size() ? region : 0;   // 0 = the whole buffer
             }
-            for (bool isGuide : { false, true })
-            {
-                std::vector<float> mono;
-                double trackRate = 0.0;
-                const auto& path = isGuide ? guidePath : clickPath;
-                if (! decode (path, mono, trackRate) || stale()) continue;
-                auto warped = ezdsp::reWarpLayer (mono, {}, trackRate, original, job.toBpm);
-                if (! warped.left.empty())
-                    (isGuide ? job.guide : job.click) = makeTrack (path, std::move (warped.left), trackRate);
-            }
-        }
     }
 
     /** Message thread: a finished render. Dropped if a newer one was asked
@@ -14462,28 +14907,38 @@ public:
         return {};
     }
 
-    void installStoreVersion (const juce::String& id)
+    /** `quiet`: a pack bought on the website, fetched without being asked for --
+        it goes to its place without changing the screen or what is loaded. */
+    void installStoreVersion (const juce::String& id, bool quiet = false)
     {
-        if (storeClient.isInstalling()) { showToast ("A song is already being installed"); return; }
-        if (firstFreeRow() < 0 && rowOfStoreVersion (id) < 0) { showToast ("Every row is in use. Clear a row first, then install"); return; }
+        if (storeClient.isInstalling()) { if (! quiet) showToast ("Something is already being installed"); return; }
+        const auto saved = ezamano::readSavedManifest (id);
+        const bool pack = storePackIds.count (id) > 0 || (saved && saved->isPack());   // a pack goes to the library, not a row
+        if (! pack && firstFreeRow() < 0 && rowOfStoreVersion (id) < 0) { showToast ("Every row is in use. Clear a row first, then install"); return; }
         transferWindow = std::make_unique<ezamano::TransferWindow> ("Installing from the Amanorsac Store", [this] { storeClient.cancelInstall(); });
         juce::Component::SafePointer<SessionComponent> safe (this);
         storeClient.install (id,
             [safe] (ezamano::Progress p) { if (safe != nullptr && safe->transferWindow) safe->transferWindow->update (p); },
-            [safe, id] (ezamano::Result r, std::optional<ezamano::Installed> inst)
+            [safe, id, quiet] (ezamano::Result r, std::optional<ezamano::Installed> inst)
             {
                 if (safe == nullptr) return;
                 safe->transferWindow.reset();
+                if (quiet && (! r.ok || ! inst))
+                {
+                    if (r.code != "cancelled") safe->showToast (r.message);
+                    return;
+                }
                 if (! r.ok || ! inst)
                 {
                     if (r.code == "cancelled") { safe->showToast ("Install cancelled -- it resumes where it stopped next time"); return; }
                     if (r.needsSignIn()) { safe->pendingStoreInstall = id; safe->showStorePage (StorePage::mySongs); }
-                    else if (r.code == "not_owned" && ! ezamano::readSavedManifest (id))
+                    else if (r.code == "not_owned" && ! ezamano::readSavedManifest (id) && ezamano::storeBrowsingAllowed())
                         juce::URL (juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser();
                     safe->showToast (r.message);
                     return;
                 }
-                safe->prepareInstalledSong (*inst);
+                if (inst->manifest.isPack()) safe->addPackToLibrary (*inst, quiet);
+                else safe->prepareInstalledSong (*inst);
                 safe->refreshStore (false);
                 if (safe->mySongsPanel) safe->mySongsPanel->refresh();
                 safe->refreshStoreSongsInLibrary();
@@ -14504,6 +14959,7 @@ public:
         const auto state = ezamano::licenceStateOf (*m);
         if (! state.playable() || ezamano::versionFolder (id).getChildFile ("revoked").existsAsFile())
         {
+            if (! ezamano::storeBrowsingAllowed()) { showToast (m->displayTitle() + ": the rental has ended"); return; }
             showToast (m->displayTitle() + ": the rental has ended -- rent again or buy it on amanorsac.studio");
             juce::URL (m->page.isNotEmpty() ? m->page : juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser();
             return;
@@ -14515,9 +14971,122 @@ public:
         {
             const auto f = inst.folder.getChildFile (t.fileName());
             if (! f.existsAsFile() || f.getSize() != t.bytes) { installStoreVersion (id); return; }   // something is missing: fetch it
-            inst.files[t.slot] = f;
+            inst.files[t.fileKey()] = f;
         }
+        if (m->isPack()) { addPackToLibrary (inst); return; }
         prepareInstalledSong (inst);
+    }
+
+    /** A loop pack: every loop becomes a LOOPS entry in the library, read in
+        place from the store folder, in a folder named after the pack, tagged
+        so the card shows STORE. Installing again (new loops, changed loops)
+        updates the same entries; loops the pack no longer has are taken out. */
+    std::set<juce::String> storePackIds;   // version ids the store's library says are packs
+
+    void addPackToLibrary (const ezamano::Installed& inst, bool quiet = false)
+    {
+        const auto& m = inst.manifest;
+        storePackIds.insert (m.versionId);
+        storePackLane[m.versionId] = m.lane;
+        if (quiet && (m.lane == "pads" || m.lane == "fx" || m.lane == "textures"))   // bought on the website: listed, not loaded over what is playing
+        {
+            scanPadPresets();
+            scanFxSets();
+            showToast (m.title + (m.lane == "pads" ? ": bought on the website, now in your PADS list" : ": bought on the website, now in your FX list"));
+            return;
+        }
+        if (m.lane == "pads" || m.lane == "fx" || m.lane == "textures")   // not the library: the PADS or FX drop-down
+        {
+            activeNavIndex = 0; refreshActiveView();
+            if (m.lane == "pads")
+            {
+                scanPadPresets();
+                for (size_t i = 0; i < padPresets.size(); ++i)
+                    if (padPresets[i].name == m.title) { loadPadPreset ((int) i); return; }
+                showToast (m.title + ": installed, but its files don't say which key each one is -- tell the studio");
+            }
+            else
+            {
+                scanFxSets();
+                for (size_t i = 0; i < fxSets.size(); ++i)
+                    if (fxSets[i].name == kStoreFxSetName) { loadFxSet ((int) i); return; }
+            }
+            return;
+        }
+        if (libraryManager.libraries().empty()) return;
+        auto& lib = *libraryManager.libraries().front();
+        const juce::String folderId = m.versionId;   // the version id is a UUID, like every folder id
+
+        ezlibrary::LibraryFolder folder;
+        if (auto existing = lib.findFolder (folderId)) folder = *existing;
+        folder.id = folderId;
+        folder.name = (m.title + (m.creatorName.isNotEmpty() ? " - " + m.creatorName : juce::String())).substring (0, ezlibrary::Library::kMaxFolderNameLength);
+        if (folder.createdAtMs == 0) folder.createdAtMs = juce::Time::currentTimeMillis();
+        lib.upsertFolder (folder);
+
+        std::map<juce::String, ezlibrary::LibraryEntry> byPath;
+        for (const auto& e : lib.entries())
+            if (e.external && e.collectionId == folderId) byPath[e.externalPath] = e;
+
+        std::set<juce::String> keep;
+        int added = 0;
+        for (const auto& t : m.tracks)
+        {
+            auto it = inst.files.find (t.fileKey());
+            if (! t.isLoop() || it == inst.files.end()) continue;
+            const auto path = it->second.getFullPathName();
+            keep.insert (path);
+            ezlibrary::LibraryEntry e;
+            if (auto old = byPath.find (path); old != byPath.end()) e = old->second;
+            else { e.assetId = juce::Uuid().toString(); e.importedAtMs = juce::Time::currentTimeMillis(); ++added; }
+            e.contentHash   = "amanorsac-store:" + m.versionId + ":" + t.id + ":" + t.etag;   // never collides with a real SHA-256
+            e.external      = true;
+            e.externalPath  = path;
+            e.name          = t.displayName();
+            e.category      = "Loops";
+            e.tags          = "amanorsac-store";
+            e.detectedBpm   = t.bpm;
+            e.key           = t.key;
+            e.timeSignature = t.timeSig.isNotEmpty() ? t.timeSig : m.timeSig;
+            e.creator       = m.creatorName;
+            e.artist        = m.creatorName;
+            e.album         = m.title;
+            e.collectionId  = folderId;
+            lib.upsert (e);
+        }
+        for (const auto& [path, e] : byPath)
+            if (keep.count (path) == 0) lib.remove (e.assetId);
+        lib.save();
+
+        storePackIds.insert (m.versionId);
+        if (quiet)
+        {
+            if (libraryTab) libraryTab->reloadCards();
+            showToast (m.title + ": bought on the website, now in your library under LOOPS");
+            return;
+        }
+        if (libraryTab) libraryTab->showLoops();
+        activeNavIndex = 0; libraryDockOpen = true; mixerDockOpen = false; closeEditorDock();   // PERFORM with the LIBRARY dock open on LOOPS
+        refreshActiveView(); resized(); repaint();
+        showToast (m.title + ": " + juce::String ((int) keep.size()) + (keep.size() == 1 ? " loop" : " loops") + " in LOOPS"
+                   + (added > 0 && added < (int) keep.size() ? " (" + juce::String (added) + " new)" : juce::String()));
+    }
+
+    /** The store says this account no longer has the pack: its loops leave the library. */
+    void removePackFromLibrary (const juce::String& versionId)
+    {
+        for (auto& lib : libraryManager.libraries())
+        {
+            if (! lib->findFolder (versionId)) continue;
+            juce::StringArray ids;
+            for (const auto& e : lib->entries()) if (e.collectionId == versionId && e.tags.containsIgnoreCase ("amanorsac-store")) ids.add (e.assetId);
+            for (const auto& id : ids) lib->remove (id);
+            lib->removeFolder (versionId);
+            lib->save();
+        }
+        if (libraryTab) libraryTab->reloadCards();
+        scanPadPresets();   // a pad or FX pack that left the account leaves the drop-downs
+        scanFxSets();
     }
 
     void placeInstalledSong (const ezamano::Installed& inst)
@@ -14609,8 +15178,9 @@ public:
             clearSongTrack (d, true, true);
             arrangements[(size_t) d].sections.clear();
             const auto title = m ? m->displayTitle() : rowName[(size_t) d];
-            rowNotes[(size_t) d] = "Amanorsac Store: the rental of " + title + " has ended. Rent again or buy it on amanorsac.studio.";
-            showToast (title + ": rental ended -- rent again or buy it on amanorsac.studio");
+            const juce::String where = ezamano::storeBrowsingAllowed() ? " -- rent again or buy it on amanorsac.studio" : "";
+            rowNotes[(size_t) d] = "Amanorsac Store: the rental of " + title + " has ended.";
+            showToast (title + ": rental ended" + where);
         }
         refreshSlotLabels();
         repaint();
@@ -14624,6 +15194,9 @@ public:
         if (! storeClient.isSignedIn()) return;
         juce::StringArray ids;
         for (int d = 0; d < kNumDecks; ++d) if (const auto id = storeVersionOfRow (d); id.isNotEmpty()) ids.addIfNotAlreadyThere (id);
+        for (const auto& dir : ezamano::storeRoot().findChildFiles (juce::File::findDirectories, false))   // every installed pack: loops, pads, FX
+            if (ezamano::versionIdLooksValid (dir.getFileName()))
+                if (const auto m = ezamano::readSavedManifest (dir.getFileName()); m && m->isPack()) ids.addIfNotAlreadyThere (dir.getFileName());
         juce::Component::SafePointer<SessionComponent> safe (this);
         for (const auto& id : ids)
             storeClient.refreshManifest (id, [safe, id] (ezamano::Result r, std::optional<ezamano::Manifest>)
@@ -14634,6 +15207,7 @@ public:
                 if (r.code == "not_owned" || r.status == 403)
                 {
                     marker.replaceWithText ("The store says this account no longer has this song.");
+                    if (auto m = ezamano::readSavedManifest (id); m && m->isPack()) safe->removePackFromLibrary (id);
                     safe->enforceStoreLicences();
                 }
             });
@@ -14643,65 +15217,81 @@ public:
     {
         refreshStoreManifests();
         if (mySongsPanel && mySongsPanel->isShowing()) mySongsPanel->refresh();
-        if (activeNavIndex == 4) refreshStore (false);   // credits bought on the website while the app was behind it
+        refreshStore (false);   // bought, or the shelf changed, on the website while the app was behind it -- whatever screen is open
     }
 
     //-- the catalogue, the account's holdings and its credits, for STORE -------
     juce::int64 catalogueLoadedAt { 0 };
+    bool storeRefreshAsked { false };              // the Refresh button: say what came of it
+    std::set<juce::String> storeAutoInstallTried;   // packs fetched on their own, once a run each
+
+    /** While STORE is on screen and the app is in front, the public shelf is
+        re-read every 20 seconds, so what changes on the website shows here
+        without being asked for. Only the shelf: the account's library (the
+        signed-in Worker call) is read when the app comes to the front, when
+        STORE is opened, and by Refresh -- never on a timer. */
+    void storeHeartbeat()
+    {
+        if (activeNavIndex != 4 || ! storeShowcase || ! storeShowcase->isShowing() || ! juce::Process::isForegroundProcess()) return;
+        if (juce::Time::currentTimeMillis() - catalogueLoadedAt > 20 * 1000) refreshStoreShelf();
+    }
+
+    void refreshStoreShelf()
+    {
+        catalogueLoadedAt = juce::Time::currentTimeMillis();
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        storeClient.fetchCatalogue ([safe] (ezamano::Catalogue c)
+        {
+            if (safe == nullptr || ! safe->storeShowcase) return;
+            const bool asked = std::exchange (safe->storeRefreshAsked, false);
+            if (! c.loaded)
+            {
+                safe->catalogueLoadedAt = juce::Time::currentTimeMillis() - 10 * 1000;   // try again soon
+                if (safe->storeShowcase->getCatalogue().loaded)   // keep what is shown: offline for a moment is not an empty store
+                {
+                    if (asked) safe->showToast ("Can't reach the store right now -- showing what was last read");
+                    return;
+                }
+            }
+            const bool changed = safe->storeShowcase->setCatalogue (std::move (c));
+            if (asked) safe->showToast (changed ? "Store updated" : "The store is up to date");
+        }, ezstore::soundLanesQuery());
+    }
 
     void refreshStore (bool catalogueToo)
     {
         if (! storeShowcase) return;
         juce::Component::SafePointer<SessionComponent> safe (this);
         const auto now = juce::Time::currentTimeMillis();
-        if (catalogueToo || ! storeShowcase->getCatalogue().loaded || now - catalogueLoadedAt > 5 * 60 * 1000)
-        {
-            catalogueLoadedAt = now;
-            storeClient.fetchCatalogue ([safe] (ezamano::Catalogue c)
-            {
-                if (safe == nullptr || ! safe->storeShowcase) return;
-                if (! c.loaded) safe->catalogueLoadedAt = 0;   // try again next time
-                safe->storeShowcase->setCatalogue (std::move (c));
-            });
-        }
+        if (catalogueToo || (activeNavIndex == 4 && (! storeShowcase->getCatalogue().loaded || now - catalogueLoadedAt > 20 * 1000)))
+            refreshStoreShelf();
         if (! storeClient.isSignedIn())
         {
             storeShowcase->setAccount (false, -1);
             storeShowcase->setHoldings ({});
             return;
         }
-        storeClient.fetchCredits ([safe] (ezamano::Result r, int balance)
-        {
-            if (safe == nullptr || ! safe->storeShowcase) return;
-            safe->storeShowcase->setAccount (safe->storeClient.isSignedIn(), r.ok ? balance : -1);
-        });
+        storeShowcase->setAccount (true, -1);   // no credits: items are bought one at a time on the website
         storeClient.fetchLibrary ([safe] (ezamano::Result r, std::vector<ezamano::LibraryItem> items)
         {
             if (safe == nullptr || ! safe->storeShowcase || ! r.ok) return;
             std::map<juce::String, ezamano::Holding> held;
-            for (const auto& it : items) held[it.versionId] = { it.kind, it.expiresAt, it.installed };
-            safe->storeShowcase->setHoldings (std::move (held));
-        });
-    }
-
-    void spendStoreCredits (const juce::String& id, bool rent)
-    {
-        if (! storeShowcase) return;
-        storeShowcase->setBusy (id);
-        juce::Component::SafePointer<SessionComponent> safe (this);
-        storeClient.spendCredits (id, rent, [safe, id, rent] (ezamano::Result r, int)
-        {
-            if (safe == nullptr || ! safe->storeShowcase) return;
-            safe->storeShowcase->setBusy ({});
-            if (! r.ok)
+            for (const auto& it : items)
             {
-                if (r.needsSignIn()) { safe->showStorePage (StorePage::mySongs); return; }
-                safe->storeShowcase->setNotice (id, r.message, true);
-                return;
+                held[it.versionId] = { it.kind, it.expiresAt, it.installed };
+                if (it.versionKind == "pack") safe->storePackIds.insert (it.versionId);
             }
-            safe->storeShowcase->setNotice (id, rent ? "Rented for 14 days. Installing now..." : "It's yours. Installing now...", false);
-            safe->refreshStore (false);
-            safe->installStoreVersion (id);
+            safe->storeShowcase->setHoldings (std::move (held));
+            // a pack bought on the website and not on this device yet: fetch it, one at a
+            // time (each finished install re-reads the library, which starts the next)
+            if (! safe->storeClient.isInstalling() && ! safe->transportRunning.load())
+                for (const auto& it : items)
+                    if (it.versionKind == "pack" && ! it.installed && (it.expiresAt == 0 || it.expiresAt > juce::Time::currentTimeMillis())
+                         && safe->storeAutoInstallTried.insert (it.versionId).second)
+                    {
+                        safe->installStoreVersion (it.versionId, true);
+                        break;
+                    }
         });
     }
 
@@ -14908,6 +15498,12 @@ public:
             const bool fg = juce::Process::isForegroundProcess();
             if (fg && ! wasForeground) appCameToFront();
             wasForeground = fg;
+            if ((++storeBeatTicks % 30) == 0) storeHeartbeat();   // every two seconds: is the shelf on screen due a re-read?
+        }
+        if (const int nowActive = session.activeDeck(); nowActive != lastSeenActiveDeck)
+        {
+            lastSeenActiveDeck = nowActive;   // any way a row became the active one, a queued switch landing included
+            rowBecameActive (nowActive);
         }
         if (++undoTick >= 15) { undoTick = 0; watchForEdits(); }   // once a second: the snapshot walks all 56 rows
 
@@ -14926,6 +15522,7 @@ public:
         voicePulsePhase = std::fmod (voicePulsePhase + (0.8 / 15.0), 1.0);
         padPanel.setPulsePhase (voicePulsePhase);
         fxPanel.setPulsePhase (voicePulsePhase);
+        if (clipEditorContent) clipEditorContent->syncTagFromRow();   // the open editor's grid follows tempo changes
 
         // Milestone 10: meter levels, refreshed at this same UI-timer rate --
         // Mixer::updateAndGetMeterLevel() is explicitly message-thread-only
@@ -15020,7 +15617,12 @@ public:
         }
         metronomeButton.setColour (juce::TextButton::buttonColourId,
                                     metronomeEnabled ? juce::Colour (performlive::kPlay) : juce::Colour (performlive::kCard));
-        bpmReadout.setBpm (masterTempo.bpm);   // TAP/scenes/promptSetMasterTempo() all change this live
+        {
+            // the top shows where the tempo is heading the moment it is asked for
+            const int td = tempoTargetDeck();
+            const double heading = td >= 0 && td < kNumDecks ? requestedTempo[(size_t) td] : 0.0;
+            bpmReadout.setBpm (heading > 0.0 ? heading : masterTempo.bpm);
+        }
         // UI_SPEC_MIXER.md §3.2: Metro strip's armed dot -- reusing this same
         // 15Hz timer, not a new one.
         mixerStrips[(int) ezdeck::MixerChannel::Metro]->setArmedIndicator (metronomeEnabled);
@@ -15856,12 +16458,12 @@ public:
             // established fix already used elsewhere in this file (gear/
             // play glyphs, the arrangement toolbar's identical middle-dot).
             const juce::String kDot = juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
-            juce::String statusLine = "Ready" + kDot + "Tempo: " + juce::String (masterTempo.bpm, 1) + " BPM" + kDot + "Time Sig: "
-                                     + signatureManager.signature (viewedSignature).name
+            // (the tempo and signature are at the top of the window; saying them again here was noise)
+            juce::String statusLine = juce::String (transportRunning.load() ? "Playing" : "Ready")
                                      + kDot + "Project: " + projectSelector.getText()
-                                     + kDot + "CPU: " + juce::String (lastCpuUsagePercent, 1) + "%";
+                                     + kDot + "CPU " + juce::String (lastCpuUsagePercent, 0) + "%";
             g.setColour (juce::Colour (performlive::kTextDim));
-            g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::plain)));
+            g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::plain)));
             auto meterArea = statusContent.removeFromRight (60).reduced (0, 9);
             g.drawText (statusLine, statusContent, juce::Justification::centredLeft, true);
 
@@ -15891,7 +16493,7 @@ public:
     int requiredPerformHeight() const
     {
         const int rowCount = showAllDeckRows ? 8 : 4;
-        const int rowFloor = showAllDeckRows ? 44 : 88;
+        const int rowFloor = ezphone::isPhone() ? (showAllDeckRows ? 26 : 52) : (showAllDeckRows ? 44 : 88);
         return kTransportSceneHeight              // transport + scenes row
              + 24                                  // deckPanelInner's 12px top/bottom margins
              + 28 + 4 + 20 + 8                     // panel header row + gaps + column header row
@@ -16172,8 +16774,7 @@ public:
             libraryDockHeader.setBounds (headerStrip);
             libraryCloseButton.setBounds (headerStrip.removeFromRight (40).reduced (4));
             libraryMaximizeButton.setBounds (headerStrip.removeFromRight (92).reduced (4));
-            libraryTab->setBounds (dockLocal);
-            if (songsBrowser) songsBrowser->setBounds (dockLocal);
+            libraryTab->setBounds (dockLocal);   // (the songs list is the tab's own child: the tab places it under its toolbar)
         }
         creatorsTab->setBounds (storeView.getLocalBounds());
         if (storeShowcase) storeShowcase->setBounds (storeView.getLocalBounds());
@@ -16268,8 +16869,11 @@ public:
 
         // 162 (was 150): +12 for the taller touch-friendly page-button
         // header row inside VoiceBankPanel -- the pad cells keep their size.
-        auto voiceBankArea = pFull.removeFromBottom (162).reduced (12, 8);
-        padPanel.setBounds (voiceBankArea.removeFromLeft (voiceBankArea.getWidth() / 2).reduced (6));
+        // PADS (12 keys, two rows) | FX (textures and effects, paged)
+        // (a phone, PhoneScaler: the same strip a little shorter, and rows that give way, so all of it fits)
+        const bool compact = ezphone::isPhone();
+        auto voiceBankArea = pFull.removeFromBottom (compact ? 156 : 196).reduced (12, compact ? 4 : 8);
+        padPanel.setBounds (voiceBankArea.removeFromLeft (voiceBankArea.getWidth() * 55 / 100).reduced (6));
         fxPanel.setBounds (voiceBankArea.reduced (6));
 
         // UI_SPEC_PERFORM.md §2.4/§3: the deck grid panel -- absorbs
@@ -16322,7 +16926,7 @@ public:
         // requiredPerformHeight() tall (which uses these same floors), so
         // anything past the visible area is reachable by scrolling.
         const int rowCount = showAllDeckRows ? 8 : 4;
-        const int rowFloor = showAllDeckRows ? 44 : 88;
+        const int rowFloor = ezphone::isPhone() ? (showAllDeckRows ? 26 : 52) : (showAllDeckRows ? 44 : 88);
         const int cardH = juce::jmax (rowFloor, deckPanelInner.getHeight() / rowCount - 8);
 
         for (int slot = 0; slot < kNumSlots; ++slot)
@@ -16477,6 +17081,17 @@ private:
     VoiceBankPanel padPanel { "PADS", 12 };
     std::vector<float> padScratchL, padScratchR;
 
+    // The PADS section: 12 key pads, a pad sound per key (C to B), chosen
+    // in the header. Textures live in FX, chosen from FX's own drop-down.
+    struct PadPreset { juce::String name; std::array<juce::File, 12> files; };
+    std::vector<PadPreset> padPresets;
+    juce::ComboBox padPresetBox;
+    juce::TextButton morePadsButton;
+    struct FxSet { juce::String name; std::vector<juce::File> files; };
+    std::vector<FxSet> fxSets;
+    juce::ComboBox fxSetBox;
+    juce::TextButton moreFxButton;
+
     // Milestone 9: 12 FX slots -- the identical VoiceBank<12> type (PRD §9's
     // own "structurally identical to Pads"), non-exclusive. Routes through
     // the Mixer's Fx channel.
@@ -16546,12 +17161,13 @@ private:
 
     void showStorePage (StorePage p)
     {
+        if (! ezamano::storeBrowsingAllowed()) p = StorePage::mySongs;   // iPhone/iPad: sign in and your library, nothing else
         storePage = p;
         if (storeShowcase) storeShowcase->setVisible (p == StorePage::showcase);
         if (creatorsTab) creatorsTab->setVisible (p == StorePage::creators);
         if (mySongsPanel) mySongsPanel->setVisible (p == StorePage::mySongs);
         storeBackButton.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xb9 Store")));
-        storeBackButton.setVisible (p != StorePage::showcase);
+        storeBackButton.setVisible (p != StorePage::showcase && ezamano::storeBrowsingAllowed());
         storeBackButton.toFront (false);
         storeAccountButton.setVisible (p != StorePage::mySongs);
         storeAccountButton.toFront (false);
@@ -16559,7 +17175,7 @@ private:
 
     void refreshStoreButtons()
     {
-        storeAccountButton.setButtonText (storeClient.isSignedIn() ? "My songs" : "Sign in");
+        storeAccountButton.setButtonText (storeClient.isSignedIn() ? "Your library" : "Sign in");
     }
     bool saveHandledOnExit { false };   // the quit prompt saved, or the owner chose Don't Save
     bool quitPromptOpen { false };
@@ -18287,6 +18903,42 @@ private:
 };
 
 //==============================================================================
+/** A phone gets the desktop's own screens, scaled to fit: the app is laid
+    out at a comfortable size (at least 1120 x 640) and drawn smaller to fill
+    the phone's landscape screen, inside the notch and home-bar margins. One
+    design, every device; nothing is rearranged, so what a player learns on
+    the PC is where it is on the phone. */
+class PhoneScaler : public juce::Component
+{
+public:
+    PhoneScaler() { addAndMakeVisible (session); setSize (844, 390); }   // an iPhone in landscape, in points
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0c0c17)); }
+    void resized() override
+    {
+        auto area = getLocalBounds();
+       #if JUCE_IOS || JUCE_ANDROID
+        if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            area = d->safeAreaInsets.subtractedFrom (area);
+       #endif
+        if (area.isEmpty()) return;
+        const double scale = juce::jmin (1.0, area.getHeight() / kDesignHeight, area.getWidth() / kDesignWidth);
+        session.setTransform (juce::AffineTransform::scale ((float) scale).translated ((float) area.getX(), (float) area.getY()));
+        session.setBounds (0, 0, juce::roundToInt (area.getWidth() / scale), juce::roundToInt (area.getHeight() / scale));
+    }
+    SessionComponent& getSession() { return session; }
+private:
+    static constexpr double kDesignWidth = 1120.0, kDesignHeight = 640.0;
+    SessionComponent session;
+};
+
+/** The app's one screen, whether the window holds it directly or scaled for a phone. */
+inline SessionComponent* sessionOf (juce::Component* content)
+{
+    if (auto* s = dynamic_cast<SessionComponent*> (content)) return s;
+    if (auto* p = dynamic_cast<PhoneScaler*> (content)) return &p->getSession();
+    return nullptr;
+}
+
 class MainWindow : public juce::DocumentWindow
 {
 public:
@@ -18294,12 +18946,13 @@ public:
         : DocumentWindow (name, juce::Colour (0xff141422), DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar (true);
-        setContentOwned (new SessionComponent(), true);
+        if (ezphone::isPhone()) setContentOwned (new PhoneScaler(), true);
+        else setContentOwned (new SessionComponent(), true);
        #if JUCE_IOS || JUCE_ANDROID
         setFullScreen (true);   // a tablet or phone app owns the screen; there is no window to move or resize
        #else
         setResizable (true, true);
-        if (ezphone::isPhone()) centreWithSize (400, 860);   // --phone: the phone screen, on a desktop, for testing
+        if (ezphone::isPhone()) centreWithSize (844, 390 + 32);   // --phone: a phone in landscape, on a desktop, for testing
         else centreWithSize (getWidth(), getHeight());
        #endif
         setVisible (true);
@@ -18972,7 +19625,7 @@ static bool runImporterSelfTest()
         check (firstImport.entry.isValid(), "importFile() returns a valid LibraryEntry (non-empty assetId)");
         check (firstImport.entry.category == "Tone" && firstImport.entry.tags == "test,sine",
                "importFile() preserves the caller-supplied category/tags");
-        check (firstImport.entry.detectedBpm > 0.0, "importFile() extracts a detected BPM via ezdsp::analyze()");
+        check (firstImport.entry.detectedBpm == 0.0, "a tenth of a second of steady tone has no tempo (the detector doesn't invent one)");
 
         // Bug report: default import no longer copies -- it references the
         // original file in place, and nothing new appears in Samples/.
@@ -19060,7 +19713,14 @@ static bool runImporterSelfTest()
         check (analyzed.readable, "analyzeImportFile() succeeds for a real, decodable WAV file");
         check (analyzed.contentHash == firstImport.entry.contentHash,
                "analyzeImportFile() computes the same content hash importFile() did");
-        check (analyzed.detectedBpm > 0.0, "analyzeImportFile() extracts a detected BPM without touching the Library");
+        check (analyzed.detectedBpm == 0.0, "analyzeImportFile() reads the same (no) tempo without touching the Library");
+        {
+            const auto named = sourceDir.getChildFile ("tone-128bpm.wav");
+            wavFile.copyFileTo (named);
+            check (std::abs (eximport::analyzeImportFile (named, formatManager).detectedBpm - 128.0) < 0.01,
+                   "a tempo in the file name (\"-128bpm\") is the loop's tempo");
+            named.deleteFile();
+        }
 
         // registering an already-imported hash is a duplicate, not a new entry
         const int entryCountBefore = (int) library.entries().size();
@@ -19210,7 +19870,7 @@ public:
             // link, handed to the running app by Windows (via the second
             // instance) or by macOS (as an Apple event).
             if (ezamano::versionIdFromLink (commandLine).isNotEmpty())
-                if (auto* s = dynamic_cast<SessionComponent*> (mainWindow->getContentComponent()))
+                if (auto* s = sessionOf (mainWindow->getContentComponent()))
                     s->handleStoreLink (commandLine);
         }
     }
@@ -19478,6 +20138,88 @@ public:
             return;
         }
 
+        // Loop packs (Stephen's manifest, section 4b): slot "loop", each loop
+        // with its own id, name, bpm, key and metre; songs stay ten slots.
+        if (commandLine.contains ("--selftest-store"))
+        {
+            int fails = 0;
+            auto check = [&] (bool ok, const char* what) { std::printf ("  [%s] %s\n", ok ? "ok" : "FAIL", what); if (! ok) ++fails; };
+            const char* json = R"({"manifest_version":1,"version_id":"6f1c2b9e-3a4d-4e5f-8a9b-0c1d2e3f4a5b",
+              "song":{"id":"s","slug":"jm-loops-african-praise","title":"African Praise","writers":"JM Loops"},
+              "version":{"label":"Pack","kind":"pack","lane":"loops"},
+              "creator":{"slug":"jm-loops","name":"JM Loops","kind":"creator"},
+              "licence":{"kind":"buy"},
+              "tracks":[
+                {"slot":"loop","id":"a1","order":0,"name":"Loop 1","bpm":135,"key":null,"time_sig":"4/4","url":"https://amanorsac.studio/d/1?s=x","bytes":10,"etag":"\"e1\""},
+                {"slot":"loop","id":"a2","order":1,"name":"Loop 1","bpm":135,"time_sig":"4/4","url":"https://amanorsac.studio/d/2?s=x","bytes":10,"etag":"\"e2\""},
+                {"slot":"loop","id":"../../evil","order":2,"name":"../../x:y","bpm":90,"time_sig":"6/8","url":"https://amanorsac.studio/d/3","bytes":10},
+                {"slot":"loop","id":"a4","name":"Plain http","url":"http://amanorsac.studio/d/4","bytes":10},
+                {"slot":"drums","url":"https://amanorsac.studio/d/5","bytes":10}]})";
+            const auto m = ezamano::parseManifest (juce::JSON::parse (juce::String (json)));
+            check (m.isPack(), "kind pack is a pack");
+            check (m.displayTitle() == "African Praise", "a pack's title has no (Pack) label");
+            check (m.tracks.size() == 3, "three https loops kept; plain http and a song slot in a pack dropped");
+            if (m.tracks.size() == 3)
+            {
+                check (m.tracks[0].fileName() == "loops/Loop 1 - 135bpm.wav", "loop file name carries its tempo");
+                check (m.tracks[1].fileName() == "loops/Loop 1 - 135bpm (2).wav", "two loops with one name get two files");
+                check (m.tracks[2].id == "evil", "path characters stripped from the id");
+                check (! m.tracks[2].fileName().contains ("..") && ! m.tracks[2].fileName().contains (":"), "no path tricks in a loop's file name");
+                check (m.tracks[2].timeSig == "6/8" && juce::roundToInt (m.tracks[2].bpm) == 90, "each loop keeps its own metre and tempo");
+                check (m.tracks[0].fileKey() == "loop:a1" && m.tracks[0].fileKey() != m.tracks[1].fileKey(), "loops are filed by id");
+            }
+            const auto song = ezamano::parseManifest (juce::JSON::parse (juce::String (R"({"version_id":"x","version":{"kind":"song"},"tracks":[{"slot":"drums","url":"https://a/1","bytes":1},{"slot":"loop","id":"z","url":"https://a/2","bytes":1}]})")));
+            check (! song.isPack() && song.tracks.size() == 1 && song.tracks[0].fileName() == "drums.wav", "a song ignores loop slots and keeps slot file names");
+            {
+                const auto pad = ezamano::parseManifest (juce::JSON::parse (juce::String (R"({"version_id":"p","version":{"kind":"pack","lane":"pads"},"song":{"title":"Annuj Bora"},
+                  "tracks":[{"slot":"pad","id":"k1","name":"Annuj Bora C","key":"C","url":"https://a/1","bytes":1},{"slot":"pad","id":"k2","name":"Annuj Bora F#","key":"F#","url":"https://a/2","bytes":1}]})")));
+                check (pad.isPack() && pad.lane == "pads" && pad.tracks.size() == 2, "a pad pack keeps its pad-slot sounds");
+                check (SessionComponent::padKeyIndex ("C") == 0 && SessionComponent::padKeyIndex ("F#") == 6 && SessionComponent::padKeyIndex ("Gb") == 6 && SessionComponent::padKeyIndex ("Bb minor") == 10 && SessionComponent::padKeyIndex ("H") == -1, "pad keys read from the store's key field");
+            }
+            check (ezamano::itemPageUrl ("jm-loops-african-praise") == juce::String (ezamano::kSiteUrl) + "/store/item?p=jm-loops-african-praise", "item page link");
+            std::printf ("\n%s\n", fails == 0 ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED");
+            setApplicationReturnValue (fails == 0 ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // Owner: "tempo detection for loops not working." Runs the detector
+        // over every audio file in a folder whose name carries its tempo and
+        // reports how often it agrees (exactly, or at half / double).
+        //   --selftest-loops "<folder>"
+        if (commandLine.contains ("--selftest-loops"))
+        {
+            auto args = juce::StringArray::fromTokens (commandLine, true);
+            juce::File dir;
+            for (int i = 0; i + 1 < args.size(); ++i) if (args[i] == "--selftest-loops") dir = juce::File (args[i + 1].unquoted());
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            int named = 0, exact = 0, octave = 0, wrong = 0, noName = 0;
+            for (const auto& file : dir.findChildFiles (juce::File::findFiles, true, "*.wav;*.flac;*.aif;*.aiff;*.mp3"))
+            {
+                const double truth = ezcue::tempoFromName (file.getFullPathName().toStdString());
+                if (truth <= 0.0) { ++noName; continue; }
+                std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+                if (reader == nullptr) continue;
+                const double sr = reader->sampleRate;
+                const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 95.0));
+                const int ch = juce::jmax (1, (int) reader->numChannels);
+                juce::AudioBuffer<float> buf (ch, total);
+                reader->read (&buf, 0, total, 0, true, true);
+                std::vector<float> mono ((size_t) total, 0.0f);
+                for (int c = 0; c < ch; ++c) for (int i = 0; i < total; ++i) mono[(size_t) i] += buf.getReadPointer (c)[i] / (float) ch;
+                const auto r = eztempo::detect (mono.data(), total, sr, (double) reader->lengthInSamples / sr);
+                ++named;
+                const char* verdict = "WRONG";
+                if (std::abs (r.bpm - truth) <= 1.0) { ++exact; verdict = "ok"; }
+                else if (std::abs (r.bpm * 2.0 - truth) <= 1.5 || std::abs (r.bpm / 2.0 - truth) <= 1.0) { ++octave; verdict = "half/double"; }
+                else ++wrong;
+                std::printf ("  %-11s name %6.1f  heard %6.1f  (conf %.2f)  %s\n", verdict, truth, r.bpm, r.confidence, file.getFileName().toRawUTF8());
+            }
+            std::printf ("\n%d named loops: %d exact, %d half/double, %d wrong (%d files had no tempo in the name)\n", named, exact, octave, wrong, noName);
+            quit();
+            return;
+        }
+
         // Owner: "the app doesn't see my UMC driver." Lists every audio
         // driver type this build knows about and every device each one can
         // see, exactly as Settings > Audio will offer them -- so "is ASIO
@@ -19566,7 +20308,7 @@ public:
             juce::MessageManager::callAsync ([this, commandLine]
             {
                 if (mainWindow != nullptr)
-                    if (auto* s = dynamic_cast<SessionComponent*> (mainWindow->getContentComponent()))
+                    if (auto* s = sessionOf (mainWindow->getContentComponent()))
                         s->handleStoreLink (commandLine);
             });
 
@@ -19604,7 +20346,7 @@ public:
     {
         // the close button, Alt+F4 and Windows shutting down all come here
         if (mainWindow != nullptr)
-            if (auto* session = dynamic_cast<SessionComponent*> (mainWindow->getContentComponent()))
+            if (auto* session = sessionOf (mainWindow->getContentComponent()))
             {
                 session->requestQuit ([] { juce::JUCEApplication::getInstance()->quit(); });
                 return;

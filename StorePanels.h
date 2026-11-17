@@ -138,8 +138,10 @@ public:
         storeLink.setURL (juce::URL (juce::String (kSiteUrl) + "/store"));
         storeLink.setColour (juce::HyperlinkButton::textColourId, juce::Colour (0xffa08bff));
         storeLink.setFont (juce::Font (juce::FontOptions (14.0f)), false, juce::Justification::centredLeft);
-        addAndMakeVisible (emailField); addAndMakeVisible (passwordField); addAndMakeVisible (signInButton); addAndMakeVisible (siteLink);
-        addAndMakeVisible (signOutButton); addAndMakeVisible (refreshButton); addAndMakeVisible (storeLink);
+        addAndMakeVisible (emailField); addAndMakeVisible (passwordField); addAndMakeVisible (signInButton);
+        addAndMakeVisible (signOutButton); addAndMakeVisible (refreshButton);
+        // iPhone/iPad: no links to the website at all (AmanorsacStore.h, storeBrowsingAllowed)
+        if (storeBrowsingAllowed()) { addAndMakeVisible (siteLink); addAndMakeVisible (storeLink); }
         viewport.setViewedComponent (&list, false);
         viewport.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport);
@@ -161,7 +163,7 @@ public:
         {
             if (safe == nullptr) return;
             safe->loading = false;
-            if (r.ok) { safe->items = std::move (got); safe->status = safe->items.empty() ? "No songs yet. Buy or rent one on amanorsac.studio and it appears here." : juce::String(); }
+            if (r.ok) { safe->items = std::move (got); safe->status = safe->items.empty() ? (storeBrowsingAllowed() ? "Nothing here yet. Songs and loop packs bought on amanorsac.studio appear here." : "Nothing in your library yet.") : juce::String(); }
             else safe->status = r.message;
             safe->rebuildList();
         });
@@ -170,7 +172,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (ground);
-        const bool quiet = status.startsWith ("No songs") || status.startsWith ("Checking") || status.startsWith ("Signing");
+        const bool quiet = status.startsWith ("Nothing") || status.startsWith ("Checking") || status.startsWith ("Signing");
 
         if (! client.isSignedIn())
         {
@@ -193,10 +195,12 @@ public:
             r.removeFromTop (16);
             g.setColour (bright);
             g.setFont (juce::Font (juce::FontOptions (24.0f, juce::Font::bold)).withExtraKerningFactor (-0.01f));
-            g.drawText ("Sign in to the Amanorsac Store", r.removeFromTop (30), juce::Justification::centred, true);
+            g.drawText (storeBrowsingAllowed() ? "Sign in to the Amanorsac Store" : "Sign in", r.removeFromTop (30), juce::Justification::centred, true);
             g.setColour (dim);
             g.setFont (juce::Font (juce::FontOptions (14.0f)));
-            g.drawFittedText ("The same email and password as amanorsac.studio.\nSongs you buy or rent there open here.", r.removeFromTop (40), juce::Justification::centred, 2);
+            g.drawFittedText (storeBrowsingAllowed() ? "The same email and password as amanorsac.studio.\nYour songs and loop packs open here, on every device."
+                                                     : "Use your Amanorsac account.\nYour songs and loop packs open here.",
+                              r.removeFromTop (40), juce::Justification::centred, 2);
 
             g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)).withExtraKerningFactor (0.08f));
             g.setColour (faint);
@@ -218,7 +222,7 @@ public:
         auto r = getLocalBounds().reduced (24, 20);
         g.setColour (bright);
         g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
-        g.drawText ("MY SONGS", r.removeFromTop (30), juce::Justification::centredLeft, false);
+        g.drawText ("YOUR LIBRARY", r.removeFromTop (30), juce::Justification::centredLeft, false);
         g.setColour (dim);
         g.setFont (juce::Font (juce::FontOptions (14.0f)));
         g.drawText ("Signed in as " + client.email(), r.removeFromTop (22), juce::Justification::centredLeft, true);
@@ -299,7 +303,8 @@ private:
             g.setColour (dim);
             g.setFont (juce::Font (juce::FontOptions (13.0f)));
             Manifest m; m.licenceKind = item.kind; m.expiresAt = item.expiresAt;
-            const auto badge = licenceStateOf (m).badge();
+            auto badge = licenceStateOf (m).badge();
+            if (item.versionKind == "pack") badge = "Loop pack" + (badge.isEmpty() ? juce::String() : "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + "   " + badge);
             g.drawText (item.creatorName + (badge.isEmpty() ? juce::String() : "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + "   " + badge), t, juce::Justification::centredLeft, true);
         }
         void resized() override

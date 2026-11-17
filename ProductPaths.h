@@ -28,10 +28,21 @@ namespace productpaths
 inline constexpr const char* kCompany = "Amanorsac Studio";
 inline constexpr const char* kProduct = "PerformLive";
 
+/** The owner's private setup (their own multitracks, test sounds, projects)
+    lives apart from the app everyone else gets: started with "--private",
+    the app keeps everything in "PerformLive Private" folders instead. The
+    shipped app never reads them. */
+inline bool privateProfile()
+{
+    static const bool on = juce::JUCEApplicationBase::getCommandLineParameters().contains ("--private");
+    return on;
+}
+inline juce::String productFolderName() { return privateProfile() ? juce::String (kProduct) + " Private" : juce::String (kProduct); }
+
 inline juce::File userContent()
 {
     auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                   .getChildFile (kCompany).getChildFile (kProduct);
+                   .getChildFile (kCompany).getChildFile (productFolderName());
     dir.createDirectory();
     return dir;
 }
@@ -48,7 +59,7 @@ inline juce::File machineState()
    #else
     auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
    #endif
-    auto dir = base.getChildFile (kCompany).getChildFile (kProduct);
+    auto dir = base.getChildFile (kCompany).getChildFile (productFolderName());
     dir.createDirectory();
     return dir;
 }

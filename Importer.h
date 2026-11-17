@@ -24,6 +24,8 @@
 #include <JuceHeader.h>
 #include "Library.h"
 #include "EzDSP.h"
+#include "CueDetect.h"     // ezcue::tempoFromName: "Loop1-135bpm", "Song - 90 BPM", "bless-the-lord-125"
+#include "TempoDetect.h"   // eztempo::detect: the detector the rows use
 
 namespace eximport
 {
@@ -240,16 +242,23 @@ inline ImportResult importFile (ezlibrary::Library& library, const juce::File& s
     {
         entry.detectedBpm = embeddedBpm;
     }
+    else if (const double named = ezcue::tempoFromName (sourceFile.getFullPathName().toStdString()); named > 0.0)
+    {
+        entry.detectedBpm = named;   // the tempo in the file's name beats listening (6/8 and half/double readings)
+    }
     else if (lengthSamples > 0)
     {
         // sampleRate is validated in range by readerGeometryIsSane above, so
-        // this 30s cap can no longer be defeated by an absurd declared rate.
+        // this 95s cap can no longer be defeated by an absurd declared rate.
         const int analysisSamples = (int) juce::jmin ((juce::int64) lengthSamples,
-                                                       (juce::int64) (reader->sampleRate * 30.0));
-        juce::AudioBuffer<float> temp ((int) reader->numChannels, analysisSamples);
+                                                       (juce::int64) (reader->sampleRate * 95.0));
+        const int channels = juce::jmax (1, (int) reader->numChannels);
+        juce::AudioBuffer<float> temp (channels, analysisSamples);
         reader->read (&temp, 0, analysisSamples, 0, true, true);
-        auto analysis = ezdsp::analyze (temp.getReadPointer (0), analysisSamples, reader->sampleRate);
-        entry.detectedBpm = analysis.bpm;
+        std::vector<float> mono ((size_t) analysisSamples, 0.0f);
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < analysisSamples; ++i) mono[(size_t) i] += temp.getReadPointer (c)[i] / (float) channels;
+        entry.detectedBpm = eztempo::detect (mono.data(), analysisSamples, reader->sampleRate, (double) lengthSamples / reader->sampleRate).bpm;
     }
 
     library.upsert (entry);
@@ -344,16 +353,23 @@ inline AnalyzedImport analyzeImportFile (const juce::File& sourceFile, juce::Aud
     {
         out.detectedBpm = embeddedBpm;
     }
+    else if (const double named = ezcue::tempoFromName (sourceFile.getFullPathName().toStdString()); named > 0.0)
+    {
+        out.detectedBpm = named;   // the tempo in the file's name beats listening (6/8 and half/double readings)
+    }
     else if (lengthSamples > 0)
     {
         // sampleRate is validated in range by readerGeometryIsSane above, so
-        // this 30s cap can no longer be defeated by an absurd declared rate.
+        // this 95s cap can no longer be defeated by an absurd declared rate.
         const int analysisSamples = (int) juce::jmin ((juce::int64) lengthSamples,
-                                                       (juce::int64) (reader->sampleRate * 30.0));
-        juce::AudioBuffer<float> temp ((int) reader->numChannels, analysisSamples);
+                                                       (juce::int64) (reader->sampleRate * 95.0));
+        const int channels = juce::jmax (1, (int) reader->numChannels);
+        juce::AudioBuffer<float> temp (channels, analysisSamples);
         reader->read (&temp, 0, analysisSamples, 0, true, true);
-        auto analysis = ezdsp::analyze (temp.getReadPointer (0), analysisSamples, reader->sampleRate);
-        out.detectedBpm = analysis.bpm;
+        std::vector<float> mono ((size_t) analysisSamples, 0.0f);
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < analysisSamples; ++i) mono[(size_t) i] += temp.getReadPointer (c)[i] / (float) channels;
+        out.detectedBpm = eztempo::detect (mono.data(), analysisSamples, reader->sampleRate, (double) lengthSamples / reader->sampleRate).bpm;
     }
 
     out.readable = true;

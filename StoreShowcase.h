@@ -11,9 +11,11 @@
 //  colour -- drawn in the app's own look, which the website shares.
 //
 //  Two things differ on purpose: the page opens on the creator sign-up
-//  banner (owner: "prominent at the top"), and prices are in credits.
-//  Credits are bought on the website; renting or buying happens here, so
-//  no payment ever goes through an app store.
+//  banner (owner: "prominent at the top"), and nothing is bought here: each
+//  item's "Buy on amanorsac.studio" opens its page on the website, and what
+//  the account owns appears in the library on every device. No payment ever
+//  goes through the app. iPhone and iPad never show this page at all
+//  (ezamano::storeBrowsingAllowed).
 //
 //  The page owns no network: everything goes out through the on...
 //  callbacks and comes back through the set... calls (Main.cpp holds the
@@ -182,9 +184,18 @@ inline const std::vector<Lane>& lanes()
     static const std::vector<Lane> l = {
         { "songs", "Songs", 0xff00d9ff }, { "pads", "Pads", 0xffa855f7 }, { "loops", "Loops", 0xffff2d95 },
         { "templates", "Templates", 0xffffa62b }, { "clicks", "Click & guide", 0xff3dffc0 }, { "charts", "Charts", 0xffb6ff2e },
+        { "fx", "FX", 0xffffd84d }, { "textures", "Textures", 0xff5ee0a8 },   // the website's own list, in its order
     };
     return l;
 }
+
+/** The website's SOUNDS_ONLY switch (store.js): for now the shelf shows only
+    the studio's own pads and FX. The catalogue songs stay in the database
+    and come back, here as there, the moment this is false. The filter is
+    in setCatalogue, so search, item pages and creator pages all follow it. */
+inline constexpr bool kSoundsOnly = true;
+inline bool isSoundLane (const juce::String& lane) { return lane == "pads" || lane == "fx" || lane == "textures" || lane == "loops"; }   // store.js SOUND_LANES
+inline const char* soundLanesQuery() { return kSoundsOnly ? "pads,fx,textures,loops" : ""; }
 
 inline const juce::StringArray& slotLabels()
 {
@@ -218,16 +229,46 @@ public:
     void resized() override { viewport.setBounds (getLocalBounds()); relayout(); }
 
     //-- from the host -----------------------------------------------------------
-    void setCatalogue (ezamano::Catalogue c) { catalogue = std::move (c); page.rebuildIndex(); relayout(); }
+    /** True when the shelf is different from the one already shown. */
+    bool setCatalogue (ezamano::Catalogue c)
+    {
+        if (kSoundsOnly)
+        {
+            auto& items = c.items;
+            items.erase (std::remove_if (items.begin(), items.end(), [] (const ezamano::ShelfItem& it) { return ! isSoundLane (it.lane); }), items.end());
+            juce::StringArray makers;
+            for (const auto& it : items) makers.addIfNotAlreadyThere (it.creatorSlug);
+            auto& people = c.creators;
+            people.erase (std::remove_if (people.begin(), people.end(), [&makers] (const auto& p) { return ! makers.contains (p.slug); }), people.end());
+        }
+        // the shelf is re-read often while STORE is open: nothing moves unless something changed
+        juce::String sig (c.loaded ? "ok" : "failed:" + c.error);
+        for (const auto& it : c.items)
+            sig << '|' << it.versionId << ':' << it.title << ':' << it.status << ':' << it.label << ':' << it.lane << ':' << it.artKey
+                << ':' << it.buyCents << ':' << it.rentCents << ':' << it.priceCredits;
+        for (const auto& p : c.creators) sig << '|' << p.slug << ':' << p.name;
+        const bool changed = sig != catalogueSignature;
+        catalogueSignature = sig;
+        if (! changed) return false;
+        catalogue = std::move (c); page.rebuildIndex(); relayout();
+        return true;
+    }
+    juce::String catalogueSignature;
     const ezamano::Catalogue& getCatalogue() const { return catalogue; }
     void setAccount (bool isSignedIn, int creditBalance) { signedIn = isSignedIn; credits = creditBalance; if (! signedIn) confirming = false; relayout(); }
-    void setHoldings (std::map<juce::String, ezamano::Holding> h) { holdings = std::move (h); relayout(); }
+    void setHoldings (std::map<juce::String, ezamano::Holding> h)
+    {
+        const bool same = h.size() == holdings.size() && std::equal (h.begin(), h.end(), holdings.begin(), [] (const auto& a, const auto& b)
+            { return a.first == b.first && a.second.kind == b.second.kind && a.second.expiresAt == b.second.expiresAt && a.second.installed == b.second.installed; });
+        if (same) return;
+        holdings = std::move (h); relayout();
+    }
     void setBusy (const juce::String& versionId) { busyVersion = versionId; relayout(); }
     void setNotice (const juce::String& versionId, const juce::String& text, bool isError) { notice = { versionId, text, isError }; confirming = false; relayout(); }
 
 private:
     enum class View { home, list, song, artist, creators };
-    enum class Kind { signUp, email, instagram, details, credits, back, retry,
+    enum class Kind { signUp, email, instagram, details, credits, back, retry, refresh,
                       chip, viewAll, songRow, card, circle, maker, apply, tile, person, country, syncMail,
                       artistLink, youtube, channel, apple, prodRent, prodBuy, next, confirm, cancel, buyCredits, signIn,
                       open, install, upgrade, versionRow };
@@ -246,8 +287,13 @@ private:
     }
     static int daysLeft (juce::int64 ms) { return (int) juce::jmax ((juce::int64) 0, (ms - juce::Time::currentTimeMillis() + 86399999) / 86400000); }
     static juce::String creditsText (int n) { return n <= 0 ? juce::String ("Free") : juce::String (n) + (n == 1 ? " credit" : " credits"); }
+    /** "$4.99": the website's own prices. Nothing is paid for in the app. */
+    static juce::String money (int cents) { return cents <= 0 ? juce::String ("Free") : "$" + juce::String (cents / 100) + "." + juce::String (cents % 100).paddedLeft ('0', 2); }
     static juce::String priceLine (const ezamano::ShelfItem& it)
     {
+        if (it.priceCredits > 0) return creditsText (it.priceCredits) + dot() + money (it.priceCredits * 50);   // as the website shows it: one credit is $0.50
+        if (it.rentCents > 0 && it.buyCents > 0) return "Rent " + money (it.rentCents) + dot() + "Buy " + money (it.buyCents);
+        return money (juce::jmax (it.rentCents, it.buyCents));
         return it.rentCredits > 0 && it.buyCredits > 0 ? juce::String (it.rentCredits) + dot() + juce::String (it.buyCredits) + " credits"
                                                        : creditsText (juce::jmax (it.rentCredits, it.buyCredits));
     }
@@ -265,7 +311,7 @@ private:
             search.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
             search.setColour (juce::TextEditor::textColourId, tokens::bright);
             search.setColour (juce::TextEditor::highlightColourId, tokens::indigo.withAlpha (0.4f));
-            search.setTextToShowWhenEmpty ("Search songs, artists, creators", tokens::faint);
+            search.setTextToShowWhenEmpty (kSoundsOnly ? "Search pads, loops and FX" : "Search songs, artists, creators", tokens::faint);
             search.setFont (juce::Font (juce::FontOptions (13.5f)));
             search.setIndents (40, 9);
             search.setInputRestrictions (80);
@@ -442,9 +488,10 @@ private:
                 case Kind::email:     juce::URL (juce::String ("mailto:") + creators::kEmail).launchInDefaultBrowser(); return;
                 case Kind::instagram: juce::URL (creators::kInstagramUrl).launchInDefaultBrowser(); return;
                 case Kind::details:   if (o->onOpenCreators) o->onOpenCreators(); return;
-                case Kind::credits:   if (o->signedIn) { if (o->onBuyCredits) o->onBuyCredits(); } else if (o->onSignIn) o->onSignIn(); return;
+                case Kind::credits:   juce::URL (juce::String (ezamano::kSiteUrl) + "/store").launchInDefaultBrowser(); return;   // "Browse the store"
                 case Kind::back:      back(); return;
-                case Kind::retry:     if (o->onRefresh) o->onRefresh(); return;
+                case Kind::retry:
+                case Kind::refresh:   if (o->onRefresh) o->onRefresh(); return;
                 case Kind::chip:      chipClicked (hot.key); return;
                 case Kind::viewAll:   if (hot.key.startsWith ("#")) jumpTo (hot.key.substring (1)); else go (placeFromKey (hot.key)); return;
                 case Kind::songRow:
@@ -469,7 +516,11 @@ private:
                 case Kind::upgrade:   o->chooseRent = false; o->confirming = true; o->notice = {}; layoutFor (getWidth()); return;
                 case Kind::cancel:    o->confirming = false; layoutFor (getWidth()); return;
                 case Kind::confirm:   o->confirming = false; if (o->onSpend) o->onSpend (hot.key, o->chooseRent); layoutFor (getWidth()); return;
-                case Kind::buyCredits: if (o->onBuyCredits) o->onBuyCredits(); return;
+                case Kind::buyCredits:   // "Buy on amanorsac.studio": the item's page on the website
+                    for (const auto& it : o->catalogue.items)
+                        if (it.versionId == hot.key) { juce::URL (ezamano::itemPageUrl (it.songSlug)).launchInDefaultBrowser(); break; }
+                    if (o->onBuyCredits) o->onBuyCredits();
+                    return;
                 case Kind::signIn:    if (o->onSignIn) o->onSignIn(); return;
                 case Kind::open:      if (o->onOpenSong) o->onOpenSong (hot.key); return;
                 case Kind::install:   if (o->onInstall) o->onInstall (hot.key); return;
@@ -561,10 +612,12 @@ private:
         int layoutHeader (int y)
         {
             header = { margin, y, w, 64 };
-            const int chipW = 170;
-            const int sw = juce::jmin (360, juce::jmax (180, w / 3));
-            auto right = header.withTrimmedLeft (header.getWidth() - (sw + 12 + chipW));
+            const int chipW = 170, refreshW = 96;
+            const int sw = juce::jmin (360, juce::jmax (160, w / 3 - 60));
+            auto right = header.withTrimmedLeft (header.getWidth() - (sw + 12 + refreshW + 12 + chipW));
             searchArea = right.removeFromLeft (sw).withSizeKeepingCentre (sw, 38);
+            right.removeFromLeft (12);
+            hots.push_back ({ right.removeFromLeft (refreshW).withSizeKeepingCentre (refreshW, 38), Kind::refresh, {} });   // re-reads the shelf and the account's library, now
             right.removeFromLeft (12);
             hots.push_back ({ right.withSizeKeepingCentre (chipW, 38), Kind::credits, {} });
             search.setBounds (searchArea);
@@ -578,6 +631,12 @@ private:
                 std::vector<C> chips = { { "all", "All", 0 }, { "songs", "Songs", 0 }, { "albums", "Albums", 0 }, { "#artists", "Artists", 0 },
                                          { "creators", "Creators", 0 }, { "#themes", "Themes", 0 }, { "#themes", "Genres", 0 }, { "#sync", "Sync licence", 0 } };
                 for (int li = 0; li < (int) lanes().size(); ++li) if (juce::String (lanes()[(size_t) li].id) != "songs") chips.push_back ({ "lane:" + juce::String (lanes()[(size_t) li].id), lanes()[(size_t) li].name, li + 1 });
+                if (kSoundsOnly)   // the website's chips while it shows sounds only: All, Pads, FX
+                {
+                    chips = { { "all", "All", 0 } };
+                    for (int li = 0; li < (int) lanes().size(); ++li)
+                        if (isSoundLane (lanes()[(size_t) li].id)) chips.push_back ({ "lane:" + juce::String (lanes()[(size_t) li].id), lanes()[(size_t) li].name, li + 1 });
+                }
                 juce::Font f (juce::FontOptions (13.0f));
                 int x = margin;
                 for (int i = 0; i < (int) chips.size(); ++i)
@@ -626,6 +685,20 @@ private:
                 text ({ margin + 18, y + 20, w - 36, 24 }, "Nothing on the shelf yet.", 14.5f, false, tokens::dim);
                 return y + 90;
             }
+            if (kSoundsOnly)   // the website's home while it shows sounds only
+            {
+                auto pads = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.lane == "pads"; });
+                auto loops = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.lane == "loops"; });
+                auto fx   = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.lane == "fx" || it.lane == "textures"; });
+                byNewest (pads); byNewest (loops); byNewest (fx);
+                if (! pads.empty())  { y = sectionHead (y, "Pads", "Each pad is recorded in all twelve keys."); y = cardGrid (pads, y); }
+                if (! loops.empty()) { y = sectionHead (y, "Loops", "Loop packs. Each loop goes on its own row and follows your tempo."); y = cardGrid (loops, y); }
+                if (! fx.empty())    { y = sectionHead (y, "FX & textures", "Sound effects and long textures. They land in FX."); y = cardGrid (fx, y); }
+                bool anyForSale = false;
+                for (const auto& it : cat.items) anyForSale = anyForSale || ! it.comingSoon();
+                if (! anyForSale) { text ({ margin, y, w, 22 }, "Everything here is coming soon. Nothing is for sale yet.", 13.5f, false, tokens::faint); y += 40; }
+                return y;
+            }
 
             auto songs  = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.kind == "song" && ! it.isAlbum(); });
             auto albums = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.kind == "song" && it.isAlbum(); });
@@ -634,6 +707,18 @@ private:
             y = sectionHead (y, "Top songs", {}, "songs");
             bySales (songs);
             y = songList (std::vector<int> (songs.begin(), songs.begin() + juce::jmin ((int) songs.size(), 15)), y);
+
+            // pads, FX and loops: what the PADS and FX sections and the rows play
+            {
+                struct L { const char* lane; const char* title; };
+                for (const L l : { L { "pads", "Pad sounds" }, L { "fx", "FX & textures" }, L { "loops", "Loop packs" } })
+                {
+                    const juce::String lane (l.lane);
+                    auto these = itemsWhere ([lane] (const ezamano::ShelfItem& it) { return it.kind == "pack" && it.lane == lane; });
+                    byNewest (these);
+                    if (! these.empty()) { y = sectionHead (y, l.title, {}, "lane:" + lane, "See all"); y = cardRow (these, y); }
+                }
+            }
 
             // albums from home
             auto afAlbums = albums;
@@ -681,8 +766,8 @@ private:
             y = personGrid (people, y);
 
             // pads, loops and templates
-            auto packs = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.kind == "pack"; });
-            if (! packs.empty()) { y = sectionHead (y, "Pads, loops & templates", {}, "lane:pads", "See all"); y = cardRow (packs, y); }
+            auto packs = itemsWhere ([] (const ezamano::ShelfItem& it) { return it.kind == "pack" && it.lane != "pads" && it.lane != "fx" && it.lane != "loops"; });
+            if (! packs.empty()) { y = sectionHead (y, "Templates & more", {}, "lane:templates", "See all"); y = cardRow (packs, y); }
 
             // sync licence
             anchors["sync"] = y;
@@ -977,7 +1062,8 @@ private:
             {
                 boxes.push_back ({ { x, cy, bw, 78 }, 0 });
                 text ({ x + 18, cy + 14, bw - 36, 24 }, "Coming soon", 17.0f, true, tokens::gold);
-                text ({ x + 18, cy + 42, bw - 36, 22 }, "Rent for 14 days or buy, once the stems are in.", 13.5f, false, tokens::dim);
+                text ({ x + 18, cy + 42, bw - 36, 22 }, isSoundLane (it.lane) ? juce::String ("Yours to buy and keep, in PerformLive on every device you sign in on.")
+                                                        : it.kind == "pack" ? juce::String ("Yours to buy and keep, once the loops are in.") : juce::String ("Rent for 14 days or buy, once the stems are in."), 13.5f, false, tokens::dim);
                 return cy + 78;
             }
 
@@ -987,10 +1073,9 @@ private:
                 boxes.push_back ({ { x, cy, bw, 118 }, 0 });
                 text ({ x + 18, cy + 16, bw - 36, 24 }, rented ? "Rented" + dot() + juce::String (daysLeft (held->expiresAt)) + " days left" : juce::String ("In your library"), 18.0f, true, tokens::green);
                 juce::Rectangle<int> buttons (x + 18, cy + 56, bw - 36, 44);
-                if (! busy) button (buttons, held->installed ? Kind::open : Kind::install, "Open in PerformLive");
-                if (rented && ! busy && ! o->confirming) button (buttons, Kind::upgrade, "Buy for " + creditsText (it.buyCredits));
+                if (! busy) button (buttons, held->installed ? Kind::open : Kind::install, it.kind != "pack" ? "Open in PerformLive" : it.lane == "pads" ? "Open in PADS" : (it.lane == "fx" || it.lane == "textures") ? "Open in FX" : "Open in LOOPS");
+                if (rented && ! busy && it.buyCents > 0) button (buttons, Kind::buyCredits, "Buy to keep on amanorsac.studio");
                 cy += 118;
-                if (rented && o->confirming) cy = layoutConfirm (it, x, bw, cy + 12);
                 return layoutNotice (it, x, bw, cy);
             }
 
@@ -1001,24 +1086,22 @@ private:
                 return cy + 60;
             }
 
-            // the product choice: rent / buy / chord chart (coming soon)
-            const int optH = 64;
-            auto option = [&] (Kind k, bool on, const juce::String& name, const juce::String& note, const juce::String& price)
-            {
-                hots.push_back ({ { x, cy, bw, optH }, k, name, on ? 1 : 0, price + "\n" + note });
-                cy += optH + 8;
-            };
-            option (Kind::prodRent, o->chooseRent,  "Rent for 14 days", "Full multitracks in PerformLive for two weeks.", creditsText (it.rentCredits));
-            option (Kind::prodBuy,  ! o->chooseRent, "Buy", "Yours to keep, on every machine you sign in on.", creditsText (it.buyCredits));
-            boxes.push_back ({ { x, cy, bw, 46 }, 0 });
-            text ({ x + 46, cy, bw - 70, 46 }, "Chord chart", 14.5f, true, tokens::faint, juce::Justification::centredLeft);
-            text ({ x + 18, cy, bw - 36, 46 }, "Coming soon", 13.0f, false, tokens::faint, juce::Justification::centredRight);
-            cy += 46 + 16;
-
-            if (o->confirming && ! busy) return layoutNotice (it, x, bw, layoutConfirm (it, x, bw, cy));
-            juce::Rectangle<int> buttons (x, cy, bw, 44);
-            if (! busy) button (buttons, Kind::next, o->signedIn ? juce::String ("Continue") : juce::String ("Sign in to continue"), 60);
-            cy += 44;
+            // Bought on the website, per item; it shows up here for the same account on every device.
+            boxes.push_back ({ { x, cy, bw, 150 }, 0 });
+            if (it.rentCents > 0)
+                text ({ x + 18, cy + 14, bw - 36, 24 }, "Rent for 14 days  " + money (it.rentCents) + (it.buyCents > 0 ? dot() + "Buy  " + money (it.buyCents) : juce::String()), 17.0f, true, tokens::bright);
+            else
+                text ({ x + 18, cy + 14, bw - 36, 24 }, priceLine (it), 18.0f, true, tokens::bright);
+            text ({ x + 18, cy + 42, bw - 36, 20 }, it.kind == "pack" ? (it.lane == "pads" ? "A pad sound, in every key. It lands in PADS on every device you sign in on."
+                                                               : (it.lane == "fx" || it.lane == "textures") ? "Textures and effects. They land in FX on every device you sign in on."
+                                                               : "A loop pack. It lands in LOOPS on every device you sign in on.")
+                                                                    : "Full multitracks, on every device you sign in on.", 13.5f, false, tokens::dim);
+            juce::Rectangle<int> buttons (x + 18, cy + 82, bw - 36, 44);
+            button (buttons, Kind::buyCredits, "Buy on amanorsac.studio", 60);
+            cy += 150;
+            text ({ x, cy + 8, bw, 20 }, o->signedIn ? "After buying, come back here: it's in your library."
+                                                     : "Sign in here with the same account to get it after buying.", 13.0f, false, tokens::faint);
+            cy += 36;
             return layoutNotice (it, x, bw, cy);
         }
 
@@ -1173,7 +1256,8 @@ private:
             g.drawText ("STORE", brand.withHeight (34).withTrimmedLeft (nw + 8), juce::Justification::centredLeft, false);
             g.setColour (tokens::dim);
             g.setFont (juce::Font (juce::FontOptions (13.5f)));
-            g.drawText (u8 ("Multitracks, loops and sounds for worship teams \xe2\x80\x94 African gospel and the world\xe2\x80\x99s worship."),
+            g.drawText (kSoundsOnly ? juce::String ("Pads, loops, FX and textures for worship teams.")
+                                    : u8 ("Multitracks, loops and sounds for worship teams \xe2\x80\x94 African gospel and the world\xe2\x80\x99s worship."),
                         brand.withTrimmedTop (38).withHeight (22), juce::Justification::centredLeft, true);
 
             const auto a = searchArea.toFloat();
@@ -1274,34 +1358,25 @@ private:
                     g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
                     g.drawText (hot.label, hot.area, juce::Justification::centredLeft, false);
                     break;
-                case Kind::credits:
+                case Kind::refresh:
+                case Kind::credits:   // "Browse the store": opens amanorsac.studio, where things are bought
                 {
-                    const bool in = owner->signedIn;
                     g.setColour (isHover ? tokens::cardHi : tokens::card);
                     g.fillRoundedRectangle (a, a.getHeight() * 0.5f);
-                    g.setColour (in ? tokens::gold.withAlpha (0.7f) : tokens::indigo);
+                    if (hot.kind == Kind::refresh)
+                    {
+                        g.setColour (tokens::dim.withAlpha (0.6f));
+                        g.drawRoundedRectangle (a.reduced (0.5f), a.getHeight() * 0.5f, 1.0f);
+                        g.setColour (tokens::bright);
+                        g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+                        g.drawText ("Refresh", hot.area, juce::Justification::centred, false);
+                        break;
+                    }
+                    g.setColour (tokens::indigo);
                     g.drawRoundedRectangle (a.reduced (0.5f), a.getHeight() * 0.5f, 1.2f);
-                    auto r = hot.area.reduced (14, 0);
-                    if (in)
-                    {
-                        auto coin = r.removeFromLeft (18).withSizeKeepingCentre (16, 16).toFloat();
-                        g.setColour (tokens::gold); g.fillEllipse (coin);
-                        g.setColour (tokens::ground); g.drawEllipse (coin.reduced (3.5f), 1.4f);
-                        r.removeFromLeft (8);
-                        g.setColour (tokens::bright);
-                        g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
-                        const int bal = owner->credits;
-                        g.drawText (bal >= 0 ? juce::String (bal) + (bal == 1 ? " credit" : " credits") : juce::String ("Credits"), r.withTrimmedRight (22), juce::Justification::centredLeft, true);
-                        g.setColour (tokens::gold);
-                        g.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)));
-                        g.drawText ("+", r.removeFromRight (20), juce::Justification::centred, false);
-                    }
-                    else
-                    {
-                        g.setColour (tokens::bright);
-                        g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
-                        g.drawText ("Sign in", r, juce::Justification::centred, false);
-                    }
+                    g.setColour (tokens::bright);
+                    g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+                    g.drawText (juce::String (juce::CharPointer_UTF8 ("Browse the store \xe2\x86\x97")), hot.area, juce::Justification::centred, false);
                     break;
                 }
                 case Kind::chip:

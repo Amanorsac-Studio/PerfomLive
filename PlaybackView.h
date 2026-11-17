@@ -1256,12 +1256,14 @@ public:
             b.onClick = std::move (fn);
             addAndMakeVisible (b);
         };
-        mk (prevSongButton,    "\xe2\x8f\xae",            [this] { host.prevSong(); });
+        mk (prevSongButton,    "\xe2\x97\x80\xe2\x97\x80",    [this] { host.prevSong(); });   // plain glyphs: the "track" symbols drew as blue emoji
+        prevSongButton.setTooltip ("Previous song");
         mk (prevSectionButton, "\xe2\x97\x80 Section",    [this] { host.prevSection(); });
         mk (playButton,        "\xe2\x96\xb6 Play",       [this] { host.playStop(); });
         mk (countInButton,     "Count-in \xe2\x96\xb6",   [this] { host.playWithCountIn(); });
         mk (nextSectionButton, "Section \xe2\x96\xb6",    [this] { host.nextSection(); });
-        mk (nextSongButton,    "\xe2\x8f\xad",            [this] { host.nextSong(); });
+        mk (nextSongButton,    "\xe2\x96\xb6\xe2\x96\xb6",    [this] { host.nextSong(); });
+        nextSongButton.setTooltip ("Next song");
         mk (loopButton,        "Loop section",            [this] { host.toggleLoopSection(); });
         mk (jumpNowButton,     "Jump now",                [this] { host.jumpNow(); });
         mk (cancelButton,      "Cancel",                  [this] { host.cancelJump(); });
@@ -1275,9 +1277,15 @@ public:
         undoButton.setTooltip ("Undo (Ctrl+Z)");
         mk (redoButton,        "\xe2\x86\xb7",            [this] { host.redo(); songChanged(); });
         redoButton.setTooltip ("Redo (Ctrl+Y)");
-        mk (tempoDownButton,   "\xe2\x88\x92 BPM",        [this] { host.nudgeTempo (-1.0); });
+        mk (tempoDownButton,   "\xe2\x88\x92",            [this] { host.nudgeTempo (-1.0); });   // the top bar's own trio: minus, the tempo, plus
+        tempoReadout.setJustificationType (juce::Justification::centred);
+        tempoReadout.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::bold)));
+        tempoReadout.setColour (juce::Label::textColourId, tokens::bright);
+        tempoReadout.setColour (juce::Label::backgroundColourId, tokens::card);
+        tempoReadout.setInterceptsMouseClicks (false, false);
+        addAndMakeVisible (tempoReadout);
         tempoDownButton.setTooltip ("Tempo down 1 BPM, at the next bar while playing (key: -)");
-        mk (tempoUpButton,     "+ BPM",                   [this] { host.nudgeTempo (1.0); });
+        mk (tempoUpButton,     "+",                [this] { host.nudgeTempo (1.0); });
         tempoUpButton.setTooltip ("Tempo up 1 BPM, at the next bar while playing (key: =)");
         cuesButton.setTooltip ("Spoken cues for this song, on the CUES mixer strip: the section name a couple of bars early, then a count");
 
@@ -1695,7 +1703,9 @@ public:
         nextSongButton.setBounds (t.removeFromLeft (40)); t.removeFromLeft (16);
         cancelButton.setBounds (t.removeFromRight (80)); t.removeFromRight (4);
         jumpNowButton.setBounds (t.removeFromRight (90)); t.removeFromRight (8);
-        loopButton.setBounds (t.removeFromRight (110));
+        loopButton.setBounds (t.removeFromRight (110)); t.removeFromRight (8);
+        // the jump choice sits with Jump now / Cancel, which it governs (it was squeezed to a sliver on the row above)
+        jumpModeBox.setBounds (t.getWidth() >= 150 ? t.removeFromRight (juce::jmin (190, t.getWidth())).reduced (0, 4) : juce::Rectangle<int>());
 
         // edit row
         auto e = edit;
@@ -1705,11 +1715,11 @@ public:
         autoSectionButton.setBounds (e.removeFromLeft (110)); e.removeFromLeft (16);
         clickButton.setBounds (e.removeFromLeft (70)); e.removeFromLeft (6);
         cuesButton.setBounds (e.removeFromLeft (70)); e.removeFromLeft (16);
-        tempoDownButton.setBounds (e.removeFromLeft (70)); e.removeFromLeft (4);
-        tempoUpButton.setBounds (e.removeFromLeft (70)); e.removeFromLeft (8);
+        tempoDownButton.setBounds (e.removeFromLeft (30)); e.removeFromLeft (2);
+        tempoReadout.setBounds (e.removeFromLeft (84)); e.removeFromLeft (2);
+        tempoUpButton.setBounds (e.removeFromLeft (30)); e.removeFromLeft (8);
         countInBox.setBounds (e.removeFromRight (120)); e.removeFromRight (8);
-        endBox.setBounds (e.removeFromRight (200)); e.removeFromRight (8);
-        jumpModeBox.setBounds (e.removeFromRight (180));
+        endBox.setBounds (e.removeFromRight (juce::jmin (200, juce::jmax (0, e.getWidth()))));
     }
 
 private:
@@ -1721,6 +1731,11 @@ private:
         playButton.setButtonText (juce::String (juce::CharPointer_UTF8 (playing ? "\xe2\x96\xa0 Stop" : "\xe2\x96\xb6 Play")));
         playButton.setColour (juce::TextButton::buttonColourId, playing ? tokens::danger.withAlpha (0.85f) : tokens::play.withAlpha (0.85f));
         loopButton.setColour (juce::TextButton::buttonColourId, host.isLoopingSection() ? tokens::queued.withAlpha (0.85f) : tokens::card);
+        {
+            const double heading = host.pendingTempoBpm();
+            const auto text = juce::String (heading > 0.0 ? heading : host.tempoBpm(), 1) + " BPM";
+            if (tempoReadout.getText() != text) tempoReadout.setText (text, juce::dontSendNotification);
+        }
         const bool hasQueued = host.queuedSection() >= 0;
         jumpNowButton.setEnabled (hasQueued);
         cancelButton.setEnabled (hasQueued);
@@ -2061,6 +2076,7 @@ private:
     juce::TextButton prevSongButton, prevSectionButton, playButton, countInButton, nextSectionButton, nextSongButton,
                      loopButton, jumpNowButton, cancelButton, autoSectionButton, addSectionButton, clickButton, cuesButton,
                      tempoDownButton, tempoUpButton, undoButton, redoButton;
+    juce::Label tempoReadout;
     juce::ComboBox jumpModeBox, countInBox, endBox;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlaybackView)

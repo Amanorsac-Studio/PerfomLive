@@ -276,7 +276,23 @@ inline double tempoFromName (const std::string& path)
         }
         if (v >= 40.0 && v <= 250.0) found = v;
     }
-    return found;
+    if (found > 0.0) return found;
+
+    // no "bpm" in it: a number at the very end of the file's own name
+    // ("bless-the-lord-125.wav") is the tempo, if it's a plausible one
+    const size_t slash = s.find_last_of ("/\\");
+    std::string stem = slash == std::string::npos ? s : s.substr (slash + 1);
+    if (const size_t dot = stem.find_last_of ('.'); dot != std::string::npos && dot > 0) stem = stem.substr (0, dot);
+    size_t end = stem.size();
+    while (end > 0 && isGap (stem[end - 1])) --end;
+    size_t start = end;
+    while (start > 0 && std::isdigit ((unsigned char) stem[start - 1])) --start;
+    if (start < end && start > 0 && isGap (stem[start - 1]))
+    {
+        const double v = std::atof (stem.substr (start, end - start).c_str());
+        if (v >= 40.0 && v <= 250.0) return v;
+    }
+    return 0.0;
 }
 
 struct ClickReading

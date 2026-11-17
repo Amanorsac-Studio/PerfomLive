@@ -264,7 +264,8 @@ public:
         addAndMakeVisible (plays);
 
         followSong.setColour (juce::ToggleButton::textColourId, colours::text);
-        followSong.setToggleState (songBpm > 0.0, juce::dontSendNotification);
+        followSong.setToggleState (false,   // owner: loops play as recorded by default; stretching is opt-in
+                                    juce::dontSendNotification);
         addAndMakeVisible (followSong);
 
         styleButton (addButton, true);

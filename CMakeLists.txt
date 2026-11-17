@@ -43,9 +43,9 @@ if (IOS)
     list(APPEND PERFORMLIVE_PLATFORM_ARGS
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/logo_icon_1024.png"
         BUILD_VERSION "${PERFORMLIVE_BUILD_NUMBER}"
-        TARGETED_DEVICE_FAMILY "1,2"   # iPhone and iPad: one app, one TestFlight; the phone gets PhoneView.h
+        TARGETED_DEVICE_FAMILY "1,2"   # iPhone and iPad: one app, one TestFlight; a phone shows the same screens, scaled (PhoneScaler)
         IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         REQUIRES_FULL_SCREEN TRUE
         STATUS_BAR_HIDDEN TRUE
         FILE_SHARING_ENABLED TRUE

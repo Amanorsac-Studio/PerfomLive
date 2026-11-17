@@ -64,9 +64,23 @@ public:
 
     // Sizes the click-free stop envelope's timing constants from the real
     // device sample rate -- called once in prepare(), never inside render().
+    // Key pads: a long release, so moving from one key to the next is a
+    // crossfade rather than a cut. 0 = the default 50 ms click-free stop.
+    // Set while the voice is quiet (preset load), never mid-stop.
+    void setReleaseSeconds (double seconds)
+    {
+        releaseSeconds = seconds > 0.0 ? seconds : kStopExpSeconds;
+        prepare (deviceSampleRate);
+    }
+
+    // A looping pad's seam: the last `samples` of the buffer fade into its
+    // first `samples`, and every pass after the first starts that far in --
+    // a long pad loops with no click and no dip. 0 = a plain wrap.
+    int loopCrossfadeSamples { 0 };
+
     void prepare (double sampleRate)
     {
-        stopExpSamples = std::max (1, (int) std::llround (kStopExpSeconds * sampleRate));
+        stopExpSamples = std::max (1, (int) std::llround (releaseSeconds * sampleRate));
         stopLinSamples = std::max (1, (int) std::llround (kStopLinSeconds * sampleRate));
         stopDecayPerSample = std::pow (kStopFloor, 1.0 / (double) stopExpSamples);
         deviceSampleRate = sampleRate;
@@ -119,6 +133,7 @@ public:
         if (triggerRequested.exchange (false, std::memory_order_acquire))
         {
             playhead = 0.0;
+            played = 0.0;
             envelope = 1.0f;
             state = loaded ? State::playing : State::idle;
             active.store (state != State::idle, std::memory_order_release);
@@ -145,8 +160,14 @@ public:
         {
             if (state == State::idle) break;
 
+            const int xf = loop ? std::min (loopCrossfadeSamples, len / 3) : 0;
             double pos = playhead;
-            if (loop)
+            if (loop && xf > 0)
+            {
+                if (playhead >= (double) len) playhead -= (double) (len - xf);   // later passes start xf in
+                pos = playhead;
+            }
+            else if (loop)
             {
                 pos = std::fmod (playhead, (double) len);
                 if (pos < 0.0) pos += len;
@@ -164,7 +185,7 @@ public:
 
             const float l0 = left[(size_t) idx0];
             const float l1 = left[(size_t) idx1];
-            const float l  = l0 + frac * (l1 - l0);
+            float l  = l0 + frac * (l1 - l0);
 
             float r;
             if (! right.empty())
@@ -187,11 +208,21 @@ public:
                 r = l;
             }
 
+            if (xf > 0 && pos >= (double) (len - xf))   // the seam: fade the tail into the head
+            {
+                const double into = pos - (double) (len - xf);
+                const float t = (float) (into / (double) xf);
+                const int h = std::min (len - 1, (int) into);
+                const float hl = left[(size_t) h];
+                const float hr = right.empty() ? hl : right[(size_t) std::min (h, (int) right.size() - 1)];
+                l = l * (1.0f - t) + hl * t;
+                r = r * (1.0f - t) + hr * t;
+            }
             // natural-end fade-in/out, at the clip's own boundaries --
             // Layer's own exact convention, reused verbatim.
             float clipEnvelope = 1.0f;
-            if (fadeInSamples > 0 && pos < (double) fadeInSamples)
-                clipEnvelope = (float) (pos / (double) fadeInSamples);
+            if (fadeInSamples > 0 && played < (double) fadeInSamples)   // from the trigger, not from each loop pass
+                clipEnvelope = (float) (played / (double) fadeInSamples);
             if (! loop && fadeOutSamples > 0 && pos > (double) (len - fadeOutSamples))
             {
                 const float outEnv = (float) (((double) len - pos) / (double) fadeOutSamples);
@@ -224,7 +255,8 @@ public:
             outL[i] += l * g;
             outR[i] += r * g;
 
-            playhead += rateRatio;   // file-rate/device-rate conversion (see setFileSampleRate) -- still NO tempo warp (PRD §8/§9): this is pitch-correct playback, not stretching
+            playhead += rateRatio;
+            played += rateRatio;   // file-rate/device-rate conversion (see setFileSampleRate) -- still NO tempo warp (PRD §8/§9): this is pitch-correct playback, not stretching
         }
     }
 
@@ -254,6 +286,8 @@ private:
     State     state    { State::idle };
     StopPhase stopPhase { StopPhase::expDecay };
     double playhead { 0.0 };
+    double played { 0.0 };          // since the trigger, for the fade-in (playhead wraps; this doesn't)
+    double releaseSeconds { kStopExpSeconds };
     float  envelope { 1.0f };
     float  stopLinStart { 0.0f };
     int    stopLinCounter { 0 };

@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "ProductPaths.h"
@@ -102,6 +103,28 @@ inline constexpr const char* kUrlScheme    = "performlive";
 inline constexpr int         kOfflineGraceDays = 3;
 inline constexpr int         kMaxTracks    = 10;
 
+/** Apple 3.1.3(b): on iPhone and iPad the app may only use what the account
+    already owns -- no prices, no buying, no words or links that send anyone
+    to buy on the website. Windows and Mac show the store and a "Browse the
+    store" button that opens amanorsac.studio. Nothing is ever paid for inside
+    the app on any platform. "--ios-store" shows the iPhone/iPad version on a
+    desktop, for checking. */
+inline bool storeBrowsingAllowed()
+{
+   #if JUCE_IOS
+    return false;
+   #else
+    static const bool allowed = ! juce::JUCEApplicationBase::getCommandLineParameters().contains ("--ios-store");
+    return allowed;
+   #endif
+}
+
+/** The item's page on amanorsac.studio (desktop only). */
+inline juce::String itemPageUrl (const juce::String& songSlug)
+{
+    return juce::String (kSiteUrl) + (songSlug.isNotEmpty() ? "/store/item?p=" + juce::URL::addEscapeChars (songSlug, true) : juce::String ("/store"));
+}
+
 //==============================================================================
 //  Slots. Always these ten, always in this order. click and guide are the
 //  song's own tracks (they go to the band's ears); the other eight are the
@@ -119,6 +142,10 @@ inline int deckForSlot (const juce::String& slot)
     const int i = slotNames().indexOf (slot);
     return i >= 2 ? i - 2 : -1;
 }
+
+/** A loop pack's tracks all use this slot; each loop carries its own id and name. */
+inline constexpr const char* kLoopSlot = "loop";
+inline constexpr int kMaxPackLoops = 1000;
 
 inline juce::String prettySlot (const juce::String& slot)
 {
@@ -144,7 +171,23 @@ struct Result
 struct Track
 {
     juce::String slot, url, etag, format { "wav" };   // format: wav today; flac is the candidate
-    juce::String fileName() const { const auto f = format.toLowerCase().retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789"); return slot + "." + (f.isEmpty() ? juce::String ("wav") : f); }
+    // loop packs: a stable id (with the etag it decides "already have it"),
+    // the loop's own name, tempo, key and metre
+    juce::String id, name, key, timeSig;
+    double bpm { 0.0 };
+    juce::String localName;   // loops: the file name on disk, set by parseManifest (unique within the pack)
+    /** A pack's sound: a loop, or one key of a pad, or an FX sound (the store
+        may name the slot for what it is; they are all installed the same way). */
+    bool isLoop() const { return slot == kLoopSlot || slot == "pad" || slot == "fx" || slot == "texture" || slot == "sample" || slot == "sound"; }
+    /** The key the installed file is filed under: the slot, or "loop:<id>". */
+    juce::String fileKey() const { return isLoop() ? "loop:" + id : slot; }
+    juce::String displayName() const { return isLoop() ? (name.isNotEmpty() ? name : juce::String ("Loop")) : prettySlot (slot); }
+    juce::String fileName() const
+    {
+        const auto f = format.toLowerCase().retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789");
+        const juce::String ext = f.isEmpty() ? juce::String ("wav") : f;
+        return isLoop() ? "loops/" + localName + "." + ext : slot + "." + ext;
+    }
     int order { 0 };
     juce::int64 bytes { 0 };
     int sampleRate { 0 }, channels { 0 };
@@ -168,7 +211,8 @@ struct Manifest
     std::vector<SectionInfo> sections;
     juce::var raw;                 // the document as received, saved beside the files
 
-    juce::String displayTitle() const { return label.isEmpty() || label == "Original" ? title : title + " (" + label + ")"; }
+    juce::String displayTitle() const { return isPack() || label.isEmpty() || label == "Original" ? title : title + " (" + label + ")"; }
+    bool isPack() const { return kind == "pack"; }
     bool isRental() const { return licenceKind == "rent"; }
 };
 
@@ -228,10 +272,39 @@ inline Manifest parseManifest (const juce::var& v)
             tr.sampleRate = (int) t.getProperty ("sample_rate", 0);
             tr.channels   = (int) t.getProperty ("channels", 0);
             tr.durationSeconds = (double) t.getProperty ("duration_seconds", 0.0);
+            if (tr.isLoop())
+            {
+                // SECURITY: the id and name become part of a file name -- keep only safe characters
+                tr.id      = t.getProperty ("id", "").toString().retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").substring (0, 64);
+                tr.name    = t.getProperty ("name", "").toString().trim().substring (0, 80);
+                tr.bpm     = juce::jlimit (0.0, 400.0, (double) t.getProperty ("bpm", 0.0));
+                tr.key     = t.getProperty ("key", "").toString().substring (0, 12);
+                tr.timeSig = t.getProperty ("time_sig", "").toString().substring (0, 8);
+                if (tr.id.isEmpty())   // a manifest from before loops had ids: the file's address, minus the signature
+                    tr.id = juce::String::toHexString (tr.url.upToFirstOccurrenceOf ("?", false, false).hashCode64());
+                if (m.kind == "pack" && tr.url.startsWith ("https://") && (int) m.tracks.size() < kMaxPackLoops)
+                    m.tracks.push_back (tr);
+                continue;
+            }
             // SECURITY: only slots we know, only https links, no path games.
-            if (slotNames().contains (tr.slot) && tr.url.startsWith ("https://") && (int) m.tracks.size() < kMaxTracks)
+            if (m.kind != "pack" && slotNames().contains (tr.slot) && tr.url.startsWith ("https://") && (int) m.tracks.size() < kMaxTracks)
                 m.tracks.push_back (tr);
         }
+    // loops: a readable, unique file name per loop ("Loop 1 - 135bpm")
+    {
+        std::set<juce::String> used;
+        for (auto& tr : m.tracks)
+        {
+            if (! tr.isLoop()) continue;
+            auto base = juce::File::createLegalFileName (tr.displayName()).removeCharacters (".").trim();
+            if (base.isEmpty()) base = "Loop";
+            if (tr.bpm > 0.0) base << " - " << juce::String (juce::roundToInt (tr.bpm)) << "bpm";
+            auto nameOnDisk = base;
+            for (int n = 2; used.count (nameOnDisk.toLowerCase()) > 0; ++n) nameOnDisk = base + " (" + juce::String (n) + ")";
+            used.insert (nameOnDisk.toLowerCase());
+            tr.localName = nameOnDisk;
+        }
+    }
     if (auto* arr = v.getProperty ("sections", {}).getArray())
         for (const auto& s : *arr)
         {
@@ -320,6 +393,7 @@ struct ShelfItem
     juce::int64 released { 0 };   // approved_at, else created_at: the website sorts "newest" by this
     double bpm { 0.0 };
     int year { 0 }, rentCents { 0 }, buyCents { 0 }, rentCredits { 0 }, buyCredits { 0 }, sales { 0 };
+    int priceCredits { 0 };   // the website's price in Store credits (one credit is $0.50), 0 when priced in money
     juce::int64 createdAt { 0 };
 
     juce::String displayTitle() const { return label.isEmpty() || label == "Original" ? title : title + " (" + label + ")"; }
@@ -386,6 +460,7 @@ inline ShelfItem parseShelfItem (const juce::var& v)
     s.buyCents    = (int) v.getProperty ("buy_cents", 0);
     s.rentCredits = creditsFor (s.rentCents, (int) v.getProperty ("rent_credits", 0));
     s.buyCredits  = creditsFor (s.buyCents, (int) v.getProperty ("buy_credits", 0));
+    s.priceCredits = (int) v.getProperty ("price_credits", 0);
     s.sales       = (int) v.getProperty ("sales", 0);
     s.createdAt   = parseIsoTime (v.getProperty ("created_at", "").toString());
     s.released    = parseIsoTime (v.getProperty ("approved_at", "").toString());
@@ -667,11 +742,12 @@ public:
 
     //-- the catalogue and credits ---------------------------------------------
     /** Everything on the shelf plus the makers. Public: no sign-in needed. */
-    void fetchCatalogue (std::function<void (Catalogue)> cb)
+    /** `lanes`: "pads,fx,..." to read only those shelves (a small answer, cheap to re-read often), or "" for all. */
+    void fetchCatalogue (std::function<void (Catalogue)> cb, const juce::String& lanes = {})
     {
-        run ([this]
+        run ([this, lanes]
              {
-                 auto shelf = supabase ("GET", "/rest/v1/store_shelf?select=*&order=approved_at.desc&limit=1000", {}, false);
+                 auto shelf = supabase ("GET", "/rest/v1/store_shelf?select=*&order=approved_at.desc&limit=1000" + (lanes.isNotEmpty() ? "&lane=in.(" + lanes + ")" : juce::String()), {}, false);
                  if (! shelf.ok) return shelf;
                  auto makers = supabase ("GET", "/rest/v1/store_creators?select=slug,name,kind,country,flag,youtube,apple,bio&approved_at=not.is.null&order=name.asc&limit=1000", {}, false);
                  juce::DynamicObject::Ptr both = new juce::DynamicObject();
@@ -1002,11 +1078,12 @@ private:
         if (! r.ok || ! r.body.isObject()) return r.ok ? Result::failure ("The store sent something that isn't a song.", "bad_manifest") : r;
         Manifest m = parseManifest (r.body);
         if (m.versionId != versionId) return Result::failure ("The store answered with a different song.", "bad_manifest");
-        if (m.tracks.empty()) return Result::failure ("That song has no tracks yet.", "no_tracks");
+        if (m.tracks.empty()) return Result::failure (m.isPack() ? "That pack has no loops yet." : "That song has no tracks yet.", "no_tracks");
 
         const auto previous = readSavedManifest (versionId);
         const auto folder = versionFolder (versionId);
         folder.createDirectory();
+        if (m.isPack()) folder.getChildFile ("loops").createDirectory();
 
         juce::int64 total = 0, done = 0;
         for (const auto& t : m.tracks) total += juce::jmax ((juce::int64) 1, t.bytes);
@@ -1023,10 +1100,10 @@ private:
             bool unchanged = false;
             if (previous && dest.existsAsFile() && dest.getSize() == t.bytes && t.etag.isNotEmpty())
                 for (const auto& pt : previous->tracks)
-                    if (pt.slot == t.slot && pt.etag == t.etag) { unchanged = true; break; }
+                    if (pt.fileKey() == t.fileKey() && pt.etag == t.etag) { unchanged = true; break; }
             if (! unchanged)
             {
-                const auto stage = "Downloading " + prettySlot (t.slot) + " (" + juce::String (n) + " of " + juce::String ((int) m.tracks.size()) + ")";
+                const auto stage = "Downloading " + t.displayName() + " (" + juce::String (n) + " of " + juce::String ((int) m.tracks.size()) + ")";
                 report (stage, total > 0 ? (double) done / (double) total : 0.0);
                 const juce::int64 base = done;
                 auto dr = download (t.url, dest, t.bytes, [&] (juce::int64 got) { report (stage, total > 0 ? (double) (base + got) / (double) total : 0.0); });
@@ -1037,17 +1114,17 @@ private:
                     if (! again.ok) return again;
                     Manifest fresh = parseManifest (again.body);
                     juce::String url;
-                    for (const auto& ft : fresh.tracks) if (ft.slot == t.slot) url = ft.url;
-                    if (url.isEmpty()) return Result::failure ("The store no longer has the " + prettySlot (t.slot) + " track.", "track_missing");
+                    for (const auto& ft : fresh.tracks) if (ft.fileKey() == t.fileKey()) url = ft.url;
+                    if (url.isEmpty()) return Result::failure ("The store no longer has " + t.displayName() + ".", "track_missing");
                     dr = download (url, dest, t.bytes, [&] (juce::int64 got) { report (stage, total > 0 ? (double) (base + got) / (double) total : 0.0); });
                 }
                 if (! dr.ok) return dr;
             }
-            inst.files[t.slot] = dest;
+            inst.files[t.fileKey()] = dest;
             done += juce::jmax ((juce::int64) 1, t.bytes);
         }
         saveManifest (m);
-        report ("Building the song", 1.0);
+        report (! m.isPack() ? "Building the song" : m.lane == "pads" ? "Adding the pad sound" : (m.lane == "fx" || m.lane == "textures") ? "Adding it to FX" : "Adding the loops to your library", 1.0);
         out = std::move (inst);
         return Result::success();
     }

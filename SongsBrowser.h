@@ -131,7 +131,7 @@ public:
     }
 
 private:
-    static constexpr int kRowH = 78;
+    static constexpr int kRowH = 68;
 
     class Row : public juce::Component, public juce::SettableTooltipClient
     {
@@ -149,10 +149,12 @@ private:
                 else if (browser.onPlay) browser.onPlay (song);
             };
             addAndMakeVisible (play);
+            // a quiet button on every row; the one loud thing in a row is the song
             load.setButtonText ("Load");
-            load.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7c5cff));
-            load.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
-            load.setEnabled (! song.archived);
+            load.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1e1e36));
+            load.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffc7bcff));
+            load.setVisible (! song.archived);
+            play.setVisible (! song.archived);
             load.onClick = [this]
             {
                 if (onRow >= 0) { if (browser.onRemove) browser.onRemove (song); }
@@ -171,8 +173,8 @@ private:
             {
                 onRow = row;
                 load.setButtonText (onRow >= 0 ? "Remove" : "Load");
-                load.setColour (juce::TextButton::buttonColourId, onRow >= 0 ? juce::Colour (0xff3a2f6b) : juce::Colour (0xff7c5cff));
-                load.setColour (juce::TextButton::textColourOffId, onRow >= 0 ? juce::Colour (0xfff2f0ff) : juce::Colours::black);
+                load.setColour (juce::TextButton::buttonColourId, onRow >= 0 ? juce::Colour (0xff12331f) : juce::Colour (0xff1e1e36));
+                load.setColour (juce::TextButton::textColourOffId, onRow >= 0 ? juce::Colour (0xff7ee2a0) : juce::Colour (0xffc7bcff));
                 repaint();
             }
         }
@@ -180,7 +182,8 @@ private:
         void paint (juce::Graphics& g) override
         {
             auto a = getLocalBounds().toFloat();
-            g.setColour (playing ? juce::Colour (0xff1e1e36) : juce::Colour (0xff151527));
+            if (song.archived) g.setOpacity (0.55f);
+            g.setColour (playing ? juce::Colour (0xff1e1e36) : isMouseOver (true) ? juce::Colour (0xff1a1a30) : juce::Colour (0xff151527));
             g.fillRoundedRectangle (a, 8.0f);
             g.setColour (playing ? juce::Colour (0xff7c5cff) : juce::Colour (0xff2b2b4d));
             g.drawRoundedRectangle (a.reduced (0.5f), 8.0f, 1.0f);
@@ -202,7 +205,8 @@ private:
             r.removeFromLeft (12);
             r.removeFromRight (160);
 
-            // the source badge, top right of the text block
+            // the source badge, top right of the text block -- only when both kinds are in the list
+            if (browser.showsBothSources())
             {
                 const bool fromStore = song.source == "store";
                 const juce::String badge = fromStore ? (song.badge.isNotEmpty() ? "STORE " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " " + song.badge : juce::String ("STORE")) : juce::String ("MY SONGS");
@@ -239,10 +243,12 @@ private:
         void resized() override
         {
             auto r = getLocalBounds().reduced (10, 14);
-            load.setBounds (r.removeFromRight (74));
+            load.setBounds (r.removeFromRight (78));
             r.removeFromRight (8);
-            play.setBounds (r.removeFromRight (44));
+            play.setBounds (r.removeFromRight (40));
         }
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override  { repaint(); }
 
         SongsBrowser& browser;
         Song song;
@@ -310,22 +316,28 @@ private:
         });
     }
 
+    bool showsBothSources() const { return sourceFilter.isEmpty() && ! mine.empty() && ! store.empty(); }
+
     void rebuildRows()
     {
         rows.clear();
         const auto q = search.trim();
-        auto add = [&] (const std::vector<Song>& from)
+        auto add = [&] (const std::vector<Song>& from, bool archived)   // playable songs first; folders still zipped go last
         {
             for (const auto& s : from)
             {
+                if (s.archived != archived) continue;
                 if (q.isNotEmpty() && ! (s.title.containsIgnoreCase (q) || s.album.containsIgnoreCase (q) || s.key.equalsIgnoreCase (q) || s.folder.getFileName().containsIgnoreCase (q))) continue;
                 auto* row = new Row (*this, s);
                 rows.emplace_back (row);
                 list.addAndMakeVisible (row);
             }
         };
-        if (sourceFilter != "store") add (mine);
-        if (sourceFilter != "mine") add (store);
+        for (bool archived : { false, true })
+        {
+            if (sourceFilter != "store") add (mine, archived);
+            if (sourceFilter != "mine") add (store, archived);
+        }
         resized();
         repaint();
     }
