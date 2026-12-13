@@ -10007,6 +10007,31 @@ public:
     std::function<void (const juce::String&)> onToast;   // the phone shell shows toasts while this screen is hidden
     std::function<void()> onUseAsRemote;                  // set by the phone / iPad shell
 
+    /** Where the phone shell sends a player who asked, upright, for something
+        only the full screens have (PhoneScaler::goSideways). Opens it before
+        the screen turns, so it is there when the turn finishes. */
+    enum class PhoneDestination { library, mixer, account };
+    void phoneOpen (PhoneDestination d)
+    {
+        if (d == PhoneDestination::account)
+        {
+            activeNavIndex = 4;
+            refreshActiveView();
+            showStorePage (ezamano::storeBrowsingAllowed() ? storePage : StorePage::mySongs);
+            refreshStore (false);   // also fetches again any bought pack this build no longer accepts
+        }
+        else
+        {
+            activeNavIndex  = 0;   // PERFORM above the dock, as on a computer
+            libraryDockOpen = (d == PhoneDestination::library);
+            mixerDockOpen   = (d == PhoneDestination::mixer);
+            closeEditorDock();
+            refreshActiveView();
+        }
+        resized();
+        repaint();
+    }
+
     /** PERFORM as the upright screen draws it. */
     ezphone::PerformState phoneState() const
     {
@@ -19418,7 +19443,7 @@ public:
         note.setInterceptsMouseClicks (false, false);
 
         playbackPage = std::make_unique<ezphone::PhoneView> (session);
-        playbackPage->onOpenSongs = [this] { flash ("Turn the phone on its side to pick songs from the Library."); };
+        playbackPage->onOpenSongs = [this] { goSideways (SessionComponent::PhoneDestination::library); };
         playbackPage->onOpenSettings = [this] { session.showSettingsPanel (0); };
 
         auto* prefs = SessionComponent::getAppSettings();
@@ -19444,7 +19469,7 @@ public:
                     const auto& st = portrait.getState();
                     const int col = c.b - st.page * 4;
                     if (c.a >= 0 && c.a < 8 && col >= 0 && col < 4 && ! st.rows[c.a].loaded[col])
-                        flash ("Slot armed. Turn the phone on its side and pick a sound in the Library.");
+                        flash ("Slot armed. Tap Library to pick a sound for it.");
                 }
             }
         };
@@ -19462,6 +19487,13 @@ public:
         };
         session.onUseAsRemote = [this] { if (remoteOn) stopRemote(); else showRemoteConnect(); };
         session.onToast = [this] (const juce::String& t) { if (portrait.isVisible()) flash (t); };
+
+        // Back to the upright PERFORM screen after the Library, Mixer or Account
+        // turned the screen on its side (goSideways).
+        addChildComponent (uprightButton);
+        uprightButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xe02a2c48));
+        uprightButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+        uprightButton.onClick = [this] { backUpright(); };
 
         if (ezphone::forceUpright()) setSize (393, 852);   // an iPhone held upright, in points
         else setSize (844, 390);                           // and on its side
@@ -19492,6 +19524,7 @@ public:
         const bool showPortrait = remoteOn || upright;
         portrait.setVisible (showPortrait);
         session.setVisible (! showPortrait);
+        uprightButton.setVisible (sideways && ! showPortrait);
         if (showPortrait)
         {
             portrait.setBounds (area);
@@ -19510,6 +19543,11 @@ public:
         const double scale = juce::jmin (1.0, area.getHeight() / kDesignHeight, area.getWidth() / kDesignWidth);
         session.setTransform (juce::AffineTransform::scale ((float) scale).translated ((float) area.getX(), (float) area.getY()));
         session.setBounds (0, 0, juce::roundToInt (area.getWidth() / scale), juce::roundToInt (area.getHeight() / scale));
+        if (uprightButton.isVisible())
+        {
+            uprightButton.setBounds (area.getRight() - 128, area.getBottom() - 38, 120, 30);
+            uprightButton.toFront (false);
+        }
     }
 
     SessionComponent& getSession() { return session; }
@@ -19543,8 +19581,33 @@ private:
             return;
         }
         if (tab == V::tabPlayback) { portrait.setTab (tab, playbackPage.get(), {}); return; }
+        // Shown only if the screen cannot turn by itself.
         portrait.setTab (tab, nullptr, juce::String (tab == V::tabLibrary ? "The Library" : "The Mixer")
-                                           + " shows when the phone is on its side.\n\nTurn the phone and the full PerformLive screens appear.");
+                                           + " opens on its side.\n\nIf the screen stays upright, turn the phone and the full PerformLive screens appear.");
+        goSideways (tab == V::tabLibrary ? SessionComponent::PhoneDestination::library
+                                         : SessionComponent::PhoneDestination::mixer);
+    }
+
+    /** Upright, the Library, the Mixer and the account's store library live on
+        the full screens. Owner (Dec 2026): with the phone's rotation lock on,
+        turning the phone did nothing, so the store loops could not be reached.
+        The app now turns the screen itself, the way the landscape-only builds
+        did, and "Upright view" turns it back. */
+    void goSideways (SessionComponent::PhoneDestination d)
+    {
+        if (remoteOn) return;
+        sideways = true;
+        session.phoneOpen (d);
+        juce::Desktop::getInstance().setOrientationsEnabled (juce::Desktop::rotatedClockwise | juce::Desktop::rotatedAntiClockwise);
+        resized();
+    }
+
+    void backUpright()
+    {
+        sideways = false;
+        juce::Desktop::getInstance().setOrientationsEnabled (juce::Desktop::allOrientations);
+        portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {});
+        resized();
     }
 
     void showMoreMenu()
@@ -19553,7 +19616,11 @@ private:
         portrait.addLayoutItems (m);
         m.addSeparator();
         if (remoteOn) m.addItem ("Stop being a remote", [this] { stopRemote(); });
-        else          m.addItem ("Use as a remote for a computer...", [this] { showRemoteConnect(); });
+        else
+        {
+            m.addItem ("Your store library", [this] { goSideways (SessionComponent::PhoneDestination::account); });
+            m.addItem ("Use as a remote for a computer...", [this] { showRemoteConnect(); });
+        }
         if (! remoteOn) m.addItem ("Settings", [this] { session.showSettingsPanel (0); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (portrait).withParentComponent (this));
     }
@@ -19607,6 +19674,8 @@ private:
     std::unique_ptr<ezphone::PhoneView> playbackPage;
     juce::Label note;
     int noteTicks { 0 };
+    juce::TextButton uprightButton { "Upright view" };
+    bool sideways { false };   // goSideways turned the screen; backUpright turns it back
     ezphone::RemoteClient remote;
     bool remoteOn { false };
     juce::NetworkServiceDiscovery::AvailableServiceList computers { ezphone::kRemoteServiceId, ezphone::kRemoteDiscoveryPort };
