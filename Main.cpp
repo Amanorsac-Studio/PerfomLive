@@ -70,6 +70,8 @@ static_assert (ezproject::ProjectSnapshot::kMixerChannels == ezdeck::kNumMixerCh
 #include "SongsLibrary.h"   // the owner's own multitracks as songs, with memory per song
 #include "SongsBrowser.h"   // the LIBRARY dock's Songs page
 #include "PhoneView.h"      // the phone screen (iPhone, Android phones)
+#include "PhonePerform.h"   // PERFORM on a phone held upright; also the remote's screen
+#include "PhoneRemote.h"    // a phone or iPad as a remote for a computer
 #include "BrowserTab.h"
 #include "WarpIntegration.h"
 #include <algorithm>
@@ -4190,6 +4192,8 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         stopTimer();
+        if (heldViewport != nullptr) { heldViewport->setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover); heldViewport = nullptr; }
+        if (fingerIsScrolling) { fingerIsScrolling = false; return; }   // the end of a scroll is not a tap
         if (held || dragStarted || e.mods.isPopupMenu()) return;
         if (! getLocalBounds().contains (e.getPosition())) return;
         if ((e.mods.isCommandDown() || e.mods.isShiftDown()) && onToggleSelect != nullptr) { onToggleSelect(); return; }
@@ -4205,8 +4209,21 @@ public:
     // specific drag-source vocabulary and ignore anything else.
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu() || dragStarted) return;
+        if (e.mods.isPopupMenu() || dragStarted || fingerIsScrolling) return;
         if (e.getDistanceFromDragStart() < 8) return;
+
+        // A finger: moving straight away scrolls the list, as on any phone.
+        // Rest it on the card for a moment, then move, and the card comes with
+        // it -- up to a row. (A mouse drags at once, as before.)
+        if (e.source.isTouch())
+        {
+            if (e.getLengthOfMousePress() < kTouchDragHoldMs) { fingerIsScrolling = true; stopTimer(); return; }
+            if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+            {
+                vp->setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::never);   // the list stays put under the dragged card
+                heldViewport = vp;
+            }
+        }
 
         stopTimer();
         held = true;
@@ -4284,6 +4301,9 @@ public:
     static constexpr int kPeakResolution = 320;   // matches DeckCard's own resolution
 private:
     static constexpr int kHoldMs         = 650;   // matches DeckCard/SceneButton's own hold pattern
+    static constexpr int kTouchDragHoldMs = 180;  // a finger rests this long before a move becomes a drag
+    bool fingerIsScrolling { false };
+    juce::Component::SafePointer<juce::Viewport> heldViewport;
 
     juce::String assetId, name, category, key;
     double bpm { 0.0 };
@@ -4398,7 +4418,16 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu() || dragStarted || e.getDistanceFromDragStart() < 8) return;
+        if (e.mods.isPopupMenu() || dragStarted || fingerIsScrolling || e.getDistanceFromDragStart() < 8) return;
+        if (e.source.isTouch())   // as LibrarySampleCard: straight away scrolls, rest-then-move drags
+        {
+            if (e.getLengthOfMousePress() < 180) { fingerIsScrolling = true; stopTimer(); return; }
+            if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+            {
+                vp->setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::never);
+                heldViewport = vp;
+            }
+        }
         stopTimer();
         dragStarted = true;
         if (dragAssetId.isEmpty()) return;
@@ -4409,6 +4438,8 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         stopTimer();
+        if (heldViewport != nullptr) { heldViewport->setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover); heldViewport = nullptr; }
+        if (fingerIsScrolling) { fingerIsScrolling = false; return; }
         if (held || dragStarted || e.mods.isPopupMenu()) return;
         if (getLocalBounds().contains (e.getPosition()) && onOpen != nullptr) onOpen();
     }
@@ -4473,6 +4504,8 @@ private:
     }
 
     static constexpr int kHoldMs = 650;   // matches LibrarySampleCard
+    bool fingerIsScrolling { false };
+    juce::Component::SafePointer<juce::Viewport> heldViewport;
 
     juce::String name, dragAssetId;
     int count { 0 };
@@ -4600,6 +4633,11 @@ public:
     // Left unset, every tap auditions exactly as before -- zero behavior
     // change until GROUP B's own gesture actually arms a pending target.
     std::function<bool (const juce::String&)> onCardTapMaybeLoad;
+    // Owner: "loops should not be linked like songs". A folder of loops is a
+    // shelf to pick from; these let the menus offer what fits it.
+    std::function<bool (const juce::String& folderId)> folderIsLoops;
+    std::function<void (const juce::String& folderId)> onSpreadFolderOverRows;   // each loop on its own row
+    std::function<void (const juce::String& assetId)> onAddToNextEmptyRow;
 
     MySamplesTab (ezlibrary::LibraryManager& libraryManagerIn, juce::AudioFormatManager& formatManagerIn,
                   std::function<void (juce::String)> onMessageIn,
@@ -4669,6 +4707,31 @@ public:
             if (idx >= 0 && idx < (int) juce::numElementsInArray (kSortOrder)) { sortField = kSortOrder[idx]; refreshCards(); }
         };
         addAndMakeVisible (sortBox);
+
+        // Tempo and key: a pack shows only what fits the song.
+        tempoBox.addItem ("Any tempo", 1);
+        tempoBox.addItem ("Fits the song", 2);
+        tempoBox.addItem ("Under 90", 3);
+        tempoBox.addItem ("90 to 110", 4);
+        tempoBox.addItem ("110 to 130", 5);
+        tempoBox.addItem ("Over 130", 6);
+        tempoBox.setSelectedId (1, juce::dontSendNotification);
+        tempoBox.setTooltip ("Show only sounds at this tempo. \"Fits the song\" follows the tempo at the top, half and double time included.");
+        tempoBox.onChange = [this] { refreshCards(); };
+        addAndMakeVisible (tempoBox);
+        keyBox.addItem ("Any key", 1);
+        for (int k = 0; k < 12; ++k) keyBox.addItem (kKeyNames[k], k + 2);
+        keyBox.setSelectedId (1, juce::dontSendNotification);
+        keyBox.setTooltip ("Show only sounds in this key (major or minor)");
+        keyBox.onChange = [this] { refreshCards(); };
+        addAndMakeVisible (keyBox);
+        inTimeButton.setButtonText ("In time");
+        inTimeButton.setClickingTogglesState (true);
+        inTimeButton.setToggleState (true, juce::dontSendNotification);
+        inTimeButton.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff151527u));
+        inTimeButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7c5cffu));
+        inTimeButton.setTooltip ("While a row is playing, a sound you tap to hear starts on the next bar, at the song's tempo, and repeats");
+        addAndMakeVisible (inTimeButton);
 
         // §2: "a view toggle (grid / list icons, 44x44 each, active kIndigo)"
         gridViewButton.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xa6")));   // grid glyph
@@ -4781,6 +4844,12 @@ public:
         // Signature": sortBox anchored to this same row's right edge.
         sortBox.setBounds (filterRow.removeFromRight (160));
         filterRow.removeFromRight (8);
+        keyBox.setBounds (filterRow.removeFromRight (92));
+        filterRow.removeFromRight (6);
+        tempoBox.setBounds (filterRow.removeFromRight (128));
+        filterRow.removeFromRight (6);
+        inTimeButton.setBounds (filterRow.removeFromRight (76));
+        filterRow.removeFromRight (10);
 
         int filterTotalW = 0;
         for (auto* b : filterButtons)
@@ -4907,6 +4976,59 @@ private:
         }
     }
 
+    //-- tempo and key ---------------------------------------------------------
+public:
+    static constexpr const char* kKeyNames[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+
+    /** The tempo a library item is known to have: the library's, or the one in its name. 0 = not known. */
+    static double tempoOf (const ezlibrary::LibraryEntry& entry)
+    {
+        if (entry.detectedBpm > 0.0) return entry.detectedBpm;
+        return ezcue::tempoFromName (entry.name.toStdString());
+    }
+
+    /** "Am", "c#", "Db maj", "F# minor" -> 0..11; -1 when it isn't a key. */
+    static int keyIndexOf (const juce::String& keyText)
+    {
+        const auto t = keyText.trim();
+        if (t.isEmpty()) return -1;
+        static const int naturals[7] = { 9, 11, 0, 2, 4, 5, 7 };   // A B C D E F G
+        const auto letter = juce::CharacterFunctions::toUpperCase (t[0]);
+        if (letter < 'A' || letter > 'G') return -1;
+        int k = naturals[letter - 'A'];
+        if (t.length() > 1) { if (t[1] == '#') ++k; else if (t[1] == 'b') --k; }
+        return (k + 12) % 12;
+    }
+
+    /** True when a tempo sits with the song's: the same, half or double, within 6 %. */
+    static bool tempoFits (double bpm, double song)
+    {
+        if (bpm <= 0.0 || song <= 0.0) return false;
+        for (double m : { 1.0, 2.0, 0.5 })
+            if (std::abs (bpm * m - song) <= song * 0.06) return true;
+        return false;
+    }
+
+private:
+    bool tempoOrKeyFilterOn() const { return tempoBox.getSelectedId() > 1 || keyBox.getSelectedId() > 1; }
+
+    bool passesTempoAndKey (const ezlibrary::LibraryEntry& entry) const
+    {
+        if (const int t = tempoBox.getSelectedId(); t > 1)
+        {
+            const double bpm = tempoOf (entry);
+            if (bpm <= 0.0) return false;   // a tempo was asked for and this one's isn't known
+            if (t == 2) { if (! tempoFits (bpm, songTempo ? songTempo() : 0.0)) return false; }
+            else if (t == 3) { if (bpm >= 90.0) return false; }
+            else if (t == 4) { if (bpm < 90.0 || bpm >= 110.0) return false; }
+            else if (t == 5) { if (bpm < 110.0 || bpm >= 130.0) return false; }
+            else if (t == 6) { if (bpm < 130.0) return false; }
+        }
+        if (const int k = keyBox.getSelectedId(); k > 1)
+            if (keyIndexOf (entry.key) != k - 2) return false;
+        return true;
+    }
+
     void refreshCards()
     {
         const juce::String filter = searchBox.getText().trim().toLowerCase();
@@ -4932,7 +5054,7 @@ private:
                     ++folderTotals[entry.collectionId];
                     if (folderAnyMember[entry.collectionId].isEmpty()) folderAnyMember[entry.collectionId] = entry.assetId;
                 }
-                if (! passesCategoryFilter (entry)) continue;
+                if (! passesCategoryFilter (entry) || ! passesTempoAndKey (entry)) continue;
                 if (inSomeFolder) ++folderMatches[entry.collectionId];
                 if (inFolder ? entry.collectionId != openFolderId : (! searching && inSomeFolder)) continue;
                 if (searching
@@ -4950,7 +5072,7 @@ private:
                 {
                     anyEntries = true;
                     if (searching ? ! folder.name.toLowerCase().contains (filter)
-                                  : (categoryFilter != CategoryFilter::all && folderMatches[folder.id] == 0))
+                                  : ((categoryFilter != CategoryFilter::all || tempoOrKeyFilterOn()) && folderMatches[folder.id] == 0))
                         continue;
                     shownFolders.push_back ({ &folder, lib.get() });
                 }
@@ -5092,7 +5214,7 @@ private:
         auto file = libraryManager.resolve (assetId);
         if (file.existsAsFile())
         {
-            std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+            std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (formatManager, file).release());
             // SECURITY: this runs for EVERY visible library entry on every
             // refresh, so one poisoned entry would otherwise make the
             // Library tab permanently un-openable (16 GB alloc / crash).
@@ -5161,7 +5283,7 @@ private:
             auto result = std::make_shared<CardPeaks>();
             juce::AudioFormatManager fm;
             fm.registerBasicFormats();
-            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+            std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, file).release());
             juce::String geometryReason;
             if (reader != nullptr && eximport::readerGeometryIsSane (*reader, geometryReason) && reader->lengthInSamples > 0)
             {
@@ -5226,6 +5348,10 @@ private:
         // the device rate); SessionComponent's wiring converts it to the
         // playback rate ratio. Was a hardcoded 1.0 -- the same
         // pitched-sharp bug the pads had, in the audition path.
+        auditionBpm = 0.0;
+        if (inTimeButton.getToggleState())
+            for (auto& lib : libraryManager.libraries())
+                if (auto e = lib->findById (assetId)) { auditionBpm = tempoOf (*e); break; }
         if (onStartPreview) onStartPreview (loaded.samples, nullptr, loaded.sampleRate);   // mono -- renderLibraryPreview() plays the same buffer to both channels when right is null
         currentlyAuditioningAssetId = assetId;
     }
@@ -5257,10 +5383,17 @@ private:
         if (inFolder) menu.addItem (21, moveIds.size() > 1 ? "Remove Selected from Folder" : "Remove from Folder");
         menu.addItem (10, isSelected ? "Deselect" : "Select");
         menu.addSeparator();
+        if (onAddToNextEmptyRow) menu.addItem (30, "Put on the next empty row");
+        if (inFolder && onSpreadFolderOverRows && folderIsLoops && folderIsLoops (entry.collectionId))
+            menu.addItem (31, "Put every loop in this folder on its own row");
+        menu.addSeparator();
         menu.addItem (2, "Delete from Library");
 
-        menu.showMenuAsync (juce::PopupMenu::Options(), [this, assetId, owningLib, moveIds] (int result)
+        const auto folderOfEntry = entry.collectionId;
+        menu.showMenuAsync (juce::PopupMenu::Options(), [this, assetId, owningLib, moveIds, folderOfEntry] (int result)
         {
+            if (result == 30) { if (onAddToNextEmptyRow) onAddToNextEmptyRow (assetId); return; }
+            if (result == 31) { if (onSpreadFolderOverRows) onSpreadFolderOverRows (folderOfEntry); return; }
             if (handleMoveResult (result, *owningLib, moveIds)) return;
             if (result == 10) { toggleSelected (assetId); return; }
             if (result == 1)
@@ -5648,6 +5781,11 @@ private:
         m.addItem (2, "Rename...");
         m.addItem (3, hasPicture ? "Change Picture..." : "Choose Picture...");
         if (hasPicture) m.addItem (4, "Remove Picture");
+        if (onSpreadFolderOverRows && folderIsLoops && folderIsLoops (folderId))
+        {
+            m.addSeparator();
+            m.addItem (6, "Put each loop on its own row");
+        }
         m.addSeparator();
         m.addItem (5, "Delete Folder (keeps the samples)");
 
@@ -5658,6 +5796,7 @@ private:
             auto* owner = libraryOwningFolder (folderId);
             if (owner == nullptr) return;
             if (result == 1) openFolder (folderId);
+            else if (result == 6) { if (onSpreadFolderOverRows) onSpreadFolderOverRows (folderId); }
             else if (result == 2) promptRenameFolder (folderId);
             else if (result == 3) choosePictureForFolder (folderId, {});
             else if (result == 4) { owner->clearFolderImage (folderId); owner->save(); refreshCards(); }
@@ -5981,6 +6120,12 @@ private:
     CategoryFilter categoryFilter { CategoryFilter::all };
     SortField sortField { SortField::name };
     juce::ComboBox sortBox;
+    juce::ComboBox tempoBox, keyBox;     // show only what fits: tempo, key
+    juce::TextButton inTimeButton;       // audition on the bar, at the song's tempo
+public:
+    std::function<double()> songTempo;   // the tempo at the top of the app (set by SessionComponent)
+    double auditionBpm { 0.0 };          // the tempo of the sound just sent to be heard; 0 = play it as it is
+private:
     bool listViewActive { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MySamplesTab)
@@ -8110,6 +8255,8 @@ public:
             else if (id == kMenuIdNewDefault) newProjectFromDefaultPack();
             else if (id == kMenuIdOpen)   openProjectDialog();
             else if (id == kMenuIdClose)  closeProject();
+            else if (id == kMenuIdRemote) showRemoteDialog();
+            else if (id == kMenuIdUseAsRemote) { if (onUseAsRemote) onUseAsRemote(); }
             else if (id >= kMenuIdRecentBase)
             {
                 auto recent = recentProjectPaths();
@@ -8528,9 +8675,13 @@ public:
             {
                 // file rate -> playback ratio here, where the device rate is
                 // known (pad pitch fix, applied to the audition path too)
-                startLibraryPreview (std::move (left), std::move (right),
-                                     fileSampleRate > 0.0 && currentSampleRate > 0.0
-                                       ? fileSampleRate / currentSampleRate : 1.0);
+                const double bpm = libraryTab != nullptr ? libraryTab->auditionBpm : 0.0;
+                if (right == nullptr && startLibraryPreviewInTime (left, fileSampleRate, bpm))
+                    showToast ("Hearing it in time, from the next bar. Tap it again to stop.");
+                else
+                    startLibraryPreview (std::move (left), std::move (right),
+                                         fileSampleRate > 0.0 && currentSampleRate > 0.0
+                                           ? fileSampleRate / currentSampleRate : 1.0);
                 previewIsFromLibrary = true;   // closing LIBRARY stops it
             },
             [this] { stopLibraryPreview(); },
@@ -8571,6 +8722,10 @@ public:
         // this tapped Library card into that slot instead of auditioning
         // it. Returns false (so the tab falls through to its normal
         // audition behavior) whenever no target is pending.
+        libraryTab->songTempo = [this] { return masterTempo.bpm; };
+        libraryTab->folderIsLoops = [this] (const juce::String& folderId) { return folderIsLoopPack (folderId); };
+        libraryTab->onSpreadFolderOverRows = [this] (const juce::String& folderId) { spreadLoopFolderOverRows (folderId); };
+        libraryTab->onAddToNextEmptyRow = [this] (const juce::String& assetId) { addAssetToNextEmptyRow (assetId); };
         libraryTab->onCardTapMaybeLoad = [this] (const juce::String& assetId) -> bool
         {
             if (pendingLoadDeck >= 0)
@@ -8774,6 +8929,12 @@ public:
         juce::Logger::writeToLog ("Startup: window ready at " + juce::String (juce::Time::getMillisecondCounter() - ctorT0) + " ms");
 
         addAndMakeVisible (toast);
+        // Packs installed by a build from before files were sealed: encrypt them
+        // where they stand. Quick when there is nothing to do (four bytes a file).
+        juce::Thread::launch ([] { ezvault::sealFolder (ezamano::storeRoot()); });
+       #if ! (JUCE_IOS || JUCE_ANDROID)
+        if (getAppSettings()->getBoolValue ("remoteOn", false) && ! ezphone::forcePhoneLayout()) setRemoteOn (true);
+       #endif
 
         // Owner: "I want the mobile version to be the same as the PC, just
         // small edits to fit." A phone now shows these same screens, drawn
@@ -9840,7 +10001,188 @@ public:
         return false;
     }
 
-    void showToast (const juce::String& text) { toast.show (text); }
+    void showToast (const juce::String& text) { toast.show (text); if (onToast) onToast (text); }
+
+    //== the upright phone screen and the remote (PhonePerform.h, PhoneRemote.h) ==
+    std::function<void (const juce::String&)> onToast;   // the phone shell shows toasts while this screen is hidden
+    std::function<void()> onUseAsRemote;                  // set by the phone / iPad shell
+
+    /** PERFORM as the upright screen draws it. */
+    ezphone::PerformState phoneState() const
+    {
+        using S = ezphone::PerformState;
+        S s;
+        s.project = currentProjectFile.getFileNameWithoutExtension();
+        if (s.project.isEmpty()) s.project = "Untitled";
+        s.meter = juce::String (signatureManager.signature (viewedSignature).name);
+        s.playing = transportRunning.load();
+        s.metronome = metronomeEnabled;
+        const int hand = session.activeDeck();
+        if (hand >= 0 && hand < kNumDecks) { s.click = arrangements[(size_t) hand].guideClick; s.guide = arrangements[(size_t) hand].guideCues; }
+        const double heading = pendingTempoBpm();
+        s.bpm = heading > 0.0 ? heading : masterTempo.bpm;
+        s.master = mixer.getMasterGain();
+        s.padGain = mixer.getChannelGain (ezdeck::MixerChannel::Pads);
+        s.scene = activeSceneIndex; s.bank = deckBank; s.page = deckPage; s.allRows = showAllDeckRows;
+        for (int i = 0; i < S::kScenes; ++i) { s.sceneFilled[i] = scenes[(size_t) i].filled; s.sceneName[i] = scenes[(size_t) i].name; }
+        for (int c = 0; c < S::kCols; ++c)
+        {
+            const int l = deckPage * kColsPerPage + c;
+            s.colName[c] = "D" + juce::String (l + 1);
+            s.colColour[c] = performlive::columnAccent (l).getARGB();
+        }
+        for (int slot = 0; slot < S::kRows && slot < kNumSlots; ++slot)
+        {
+            const int flat = flatDeckIndexForSlot (slot);
+            auto& row = s.rows[slot];
+            row.label = deckLabel (flat).fromLastOccurrenceOf (" ", false, false);   // "A1", without the meter in front
+            row.active = flat == session.activeDeck();
+            row.queued = flat == session.queuedDeck();
+            for (int c = 0; c < S::kCols; ++c)
+            {
+                const int l = deckPage * kColsPerPage + c;
+                const auto& layer = session.decks[(size_t) flat].layers[(size_t) l];
+                row.loaded[c] = layer.loaded;
+                row.on[c] = layer.enabled.load();
+                if (layer.loaded) row.name[c] = layerDisplayName (flat, l);
+            }
+        }
+        s.padPack = padPresetBox.getText();
+        s.fxSet = fxSetBox.getText();
+        for (int k = 0; k < S::kKeys; ++k)
+        {
+            s.padLoaded[k] = padBank.voices[(size_t) k].loaded;  s.padOn[k] = padBank.voices[(size_t) k].isActive();
+            s.fxLoaded[k] = fxBank.voices[(size_t) k].loaded;    s.fxOn[k] = fxBank.voices[(size_t) k].isActive();
+            s.fxName[k] = fxNameOverride[(size_t) k].isNotEmpty() ? fxNameOverride[(size_t) k]
+                                                                  : juce::File::createFileWithoutCheckingPath (fxFilePaths[(size_t) k]).getFileNameWithoutExtension();
+        }
+        return s;
+    }
+
+    /** One tap from the upright screen or a paired remote. Every index is
+        checked against what the app has before anything is touched; a remote
+        cannot name a file or anything else outside this list. */
+    void phoneCommand (const ezphone::Command& c)
+    {
+        using ezaction::ActionId;
+        const auto& n = c.name;
+        const bool slotOk = c.a >= 0 && c.a < kNumSlots;
+        const bool keyOk = c.a >= 0 && c.a < 12;
+        if (n == "play")           actionRegistry.invoke (ActionId::PlayStop);
+        else if (n == "stop")      { if (transportRunning.load()) actionRegistry.invoke (ActionId::PlayStop); }
+        else if (n == "tempo")     nudgeTempo (c.v > 0.0 ? 1.0 : -1.0);
+        else if (n == "tap")       handleTap();
+        else if (n == "metronome") actionRegistry.invoke (ActionId::ToggleMetronome);
+        else if (n == "master")    mixer.setMasterGain ((float) juce::jlimit (0.0, 1.5, c.v));
+        else if (n == "meter")
+        {
+            if (c.a >= 0 && c.a < ezdeck::SignatureManager::kNumSignatures) { viewedSignature = c.a; refreshSlotLabels(); repaint(); }
+        }
+        else if (n == "scene")
+        {
+            if (c.a < 0 || c.a >= (int) scenes.size()) return;
+            if (scenes[(size_t) c.a].filled) recallScene (c.a);
+            else showToast ("Scene " + juce::String (c.a + 1) + " is empty. Hold it to save what is playing now.");
+        }
+        else if (n == "sceneSave") { if (c.a >= 0 && c.a < (int) scenes.size()) saveScene (c.a); }
+        else if (n == "bank" || n == "rows")
+        {
+            if (n == "bank") { deckBank = juce::jlimit (0, 1, c.a); showAllDeckRows = false; }
+            else showAllDeckRows = c.a != 0;
+            showAllRowsToggle.setToggleState (showAllDeckRows, juce::dontSendNotification);
+            refreshDeckPanelChrome(); refreshSlotLabels(); resized();
+        }
+        else if (n == "page")      setDeckPage (c.a);
+        else if (n == "cell")
+        {
+            if (! slotOk || c.b < 0 || c.b >= ezdeck::kNumLayers) return;
+            if (auto* card = deckCards[(size_t) c.a][c.b])
+                if (card->onTap) card->onTap();   // the desktop's own tap: mute / unmute, or arm an empty slot for the Library
+        }
+        else if (n == "row")       { if (slotOk) triggerRowSlot (c.a); }
+        else if (n == "click" || n == "guide")
+        {
+            const int hand = session.activeDeck();
+            if (hand < 0 || hand >= kNumDecks) return;
+            const bool isGuide = n == "guide";
+            if (isGuide && songGuideTrack[(size_t) hand] == nullptr && cueBank.empty())
+            { showToast ("This row has no guide yet. Add one on the computer."); return; }
+            toggleSongTrackPill (hand, isGuide);
+        }
+        else if (n == "pad")       { if (keyOk && padPanel.onSlotClicked) padPanel.onSlotClicked (c.a); }
+        else if (n == "fx")        { if (keyOk && fxPanel.onSlotClicked) fxPanel.onSlotClicked (c.a); }
+        else if (n == "padGain")
+        {
+            const float g = (float) juce::jlimit (0.0, 1.5, c.v);
+            mixer.setChannelGain (ezdeck::MixerChannel::Pads, g);
+            const int strip = (int) ezdeck::MixerChannel::Pads;
+            if (strip < mixerStrips.size()) mixerStrips[strip]->setGainValue (g);
+        }
+    }
+
+    /** --snapshot: press a top-bar button as a finger would. */
+    void snapshotNav (int position)
+    {
+        if (juce::isPositiveAndBelow (position, navButtons.size()) && navButtons[position]->onClick) navButtons[position]->onClick();
+    }
+
+    //-- the computer's side of the remote --------------------------------------
+    std::unique_ptr<ezphone::RemoteServer> remoteServer;
+    int remoteTicks { 0 };
+
+    juce::String remoteCode()
+    {
+        auto code = getAppSettings()->getValue ("remoteCode");
+        if (! ezphone::remoteCodeLooksValid (code)) { code = ezphone::makeRemoteCode(); getAppSettings()->setValue ("remoteCode", code); getAppSettings()->saveIfNeeded(); }
+        return code;
+    }
+
+    bool remoteIsOn() const { return remoteServer != nullptr && remoteServer->isRunning(); }
+
+    void setRemoteOn (bool on)
+    {
+        getAppSettings()->setValue ("remoteOn", on);
+        getAppSettings()->saveIfNeeded();
+        if (! on) { remoteServer.reset(); return; }
+        remoteServer = std::make_unique<ezphone::RemoteServer>();
+        remoteServer->onCommand = [this] (const ezphone::Command& c) { phoneCommand (c); };
+        remoteServer->onNotice = [this] (const juce::String& t) { showToast (t); };
+        if (! remoteServer->startServer (remoteCode(), juce::SystemStats::getComputerName()))
+        {
+            remoteServer.reset();
+            showToast ("Remote control couldn't start: another program is using its network port.");
+        }
+    }
+
+    void showRemoteDialog()
+    {
+        const bool on = remoteIsOn();
+        const auto code = remoteCode();
+        juce::String msg;
+        if (on)
+            msg << "Remote control is ON.\n\nOn the phone or iPad open PerformLive, choose \"Use as a remote\", and enter:\n\n"
+                << "      Computer:   " << juce::IPAddress::getLocalAddress().toString() << "\n"
+                << "      Code:   " << code.substring (0, 3) << " " << code.substring (3) << "\n\n"
+                << "Both must be on the same Wi-Fi. The link is not encrypted, so use it on a network you trust.\n"
+                << "Remotes connected now: " << remoteServer->numRemotes();
+        else
+            msg << "Let a phone or iPad running PerformLive control this computer over the same Wi-Fi: play and stop, tempo, scenes, rows, pads and FX.\n\n"
+                << "It stays off until you turn it on.";
+        auto* aw = new juce::AlertWindow ("Remote control", msg, juce::MessageBoxIconType::NoIcon);
+        aw->addButton (on ? "Turn off" : "Turn on", 1);
+        if (on) aw->addButton ("New code", 2);
+        aw->addButton ("Close", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<SessionComponent> safe (this);
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([safe, aw, on] (int result)
+        {
+            delete aw;
+            if (safe == nullptr || result == 0) return;
+            if (result == 2) { safe->getAppSettings()->setValue ("remoteCode", ezphone::makeRemoteCode()); safe->setRemoteOn (true); }   // every paired remote must pair again
+            else safe->setRemoteOn (! on);
+            if (safe->remoteIsOn()) juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->showRemoteDialog(); });
+            else if (result == 1 && on) safe->showToast ("Remote control is off");
+        }), false);
+    }
 
     // Milestone 11: captures the deck ACTUALLY PLAYING right now -- not
     // necessarily whichever signature is currently viewed (Milestone 6's own
@@ -11816,6 +12158,13 @@ public:
         projectSelector.addItem ("Open...", kMenuIdOpen);
 
         auto recent = recentProjectPaths();
+        projectSelector.addSeparator();
+       #if JUCE_IOS || JUCE_ANDROID
+        projectSelector.addItem ("Use as a remote...", kMenuIdUseAsRemote);
+       #else
+        projectSelector.addItem (remoteIsOn() ? "Remote control (on)..." : "Remote control...", kMenuIdRemote);
+        if (onUseAsRemote) projectSelector.addItem ("Use as a remote...", kMenuIdUseAsRemote);
+       #endif
         if (! recent.isEmpty())
         {
             projectSelector.addSeparator();
@@ -12146,7 +12495,7 @@ public:
                                                       performlive::columnAccent (layer));
         }
 
-        deckBankLabel.setText (showAllDeckRows ? "[ ALL ]" : (deckBank == 0 ? "[ BANK A ]" : "[ BANK B ]"),
+        deckBankLabel.setText (showAllDeckRows ? "All 8 rows" : (deckBank == 0 ? "Rows A1 to A4" : "Rows B1 to B4"),
                                juce::dontSendNotification);
         bankAButton.setColour (juce::TextButton::buttonColourId,
                                 (! showAllDeckRows && deckBank == 0) ? juce::Colour (performlive::kIndigo)
@@ -12324,7 +12673,7 @@ public:
     {
         DecodedAudio d;
         if (ezlibrary::isRemotePath (file.getFullPathName())) { d.error = "not a local file"; return d; }
-        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+        std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, file).release());
         if (reader == nullptr) { d.error = "could not open " + file.getFileName(); return d; }
         // SECURITY: geometry gate before any cast/allocation -- see eximport::readerGeometryIsSane.
         if (! eximport::readerGeometryIsSane (*reader, d.error)) return d;
@@ -12662,13 +13011,113 @@ public:
         // this method) for each of its members -- otherwise every member
         // would re-trigger this same collectionId check and recurse back
         // into loadPackIntoRow() instead of actually loading.
-        if (auto entry = libraryManager.findById (assetId); entry.has_value() && entry->collectionId.isNotEmpty())
+        // Owner: "loops should not be linked like songs... if I buy 10 loops
+        // there is no way I will want to put all loops on one row." A folder of
+        // STEMS is one song and still fills the row together; a folder of
+        // LOOPS is a shelf: the loop that was picked loads, alone.
+        if (auto entry = libraryManager.findById (assetId); entry.has_value() && entry->collectionId.isNotEmpty()
+                                                             && ! folderIsLoopPack (entry->collectionId))
         {
             loadPackIntoRow (flat, entry->collectionId);
             return;
         }
 
         loadSingleAssetIntoDeckSlot (flat, l, assetId);
+    }
+
+    /** True when most of a folder's items are loops (a bought loop pack, or a
+        folder the owner filed under Loops). */
+    bool folderIsLoopPack (const juce::String& collectionId) const
+    {
+        int total = 0, loops = 0;
+        for (auto& lib : libraryManager.libraries())
+            for (auto& e : lib->entries())
+                if (e.collectionId == collectionId)
+                {
+                    ++total;
+                    if (e.category.containsIgnoreCase ("loop") || e.tags.containsIgnoreCase ("amanorsac-store")) ++loops;
+                }
+        return total > 0 && loops * 2 > total;
+    }
+
+    /** The first row of the signature on screen with nothing on it that may be loaded into, or -1. */
+    int nextEmptyRow (int afterSlot = -1) const
+    {
+        for (int slot = afterSlot + 1; slot < kNumSlots; ++slot)
+        {
+            const int flat = flatDeckIndexForSlot (slot);
+            if (! rowHasOtherLayers (flat, -1) && canMutateDeckState (flat)) return slot;
+        }
+        return -1;
+    }
+
+    /** A loop onto a row with no questions asked: it repeats, at the tempo the
+        library or its name gives (as recorded when neither does). */
+    void placeLoopOnRow (int flat, const ezlibrary::LibraryEntry& entry, const juce::File& file)
+    {
+        ezloop::LoopDialog::Choice c;
+        c.repeats = true;
+        c.playAtSongTempo = false;
+        c.bpm = ezcue::tempoFromName (file.getFullPathName().toStdString());
+        if (c.bpm <= 0.0) c.bpm = entry.detectedBpm;
+        addLoopToRow (flat, 0, file, c, entry.assetId);
+    }
+
+    /** LIBRARY > "Put on the next empty row": no slot to arm first. */
+    void addAssetToNextEmptyRow (const juce::String& assetId)
+    {
+        const auto entry = libraryManager.findById (assetId);
+        if (! entry.has_value()) return;
+        const int slot = nextEmptyRow();
+        if (slot < 0) { showToast ("Every row here has something on it. Clear one, or switch time signature."); return; }
+        const int flat = flatDeckIndexForSlot (slot);
+        if (entry->collectionId.isNotEmpty() && ! folderIsLoopPack (entry->collectionId)) { loadPackIntoRow (flat, entry->collectionId); return; }   // a song: its stems together
+        const auto file = libraryManager.resolve (assetId);
+        if (! file.existsAsFile()) { showToast ("Could not find that Library item's file"); return; }
+        placeLoopOnRow (flat, *entry, file);
+        revealSlot (slot);
+    }
+
+    /** LIBRARY > "Put each loop on its own row": the folder's loops, in name
+        order, onto the empty rows of the signature on screen. */
+    void spreadLoopFolderOverRows (const juce::String& collectionId)
+    {
+        std::vector<ezlibrary::LibraryEntry> members;
+        for (auto& lib : libraryManager.libraries())
+            for (auto& e : lib->entries())
+                if (e.collectionId == collectionId) members.push_back (e);
+        std::sort (members.begin(), members.end(), [] (const auto& a, const auto& b) { return a.name.compareNatural (b.name) < 0; });
+
+        int placed = 0, missing = 0, slot = -1, firstSlot = -1;
+        juce::String lastLabel;
+        for (const auto& e : members)
+        {
+            const auto file = libraryManager.resolve (e.assetId);
+            if (! file.existsAsFile()) { ++missing; continue; }
+            const int next = nextEmptyRow (slot);
+            if (next < 0) break;
+            slot = next;
+            const int flat = flatDeckIndexForSlot (slot);
+            placeLoopOnRow (flat, e, file);
+            if (firstSlot < 0) firstSlot = slot;
+            lastLabel = deckLabel (flat);
+            ++placed;
+        }
+        const int left = (int) members.size() - placed - missing;
+        if (placed == 0) { showToast (missing > 0 ? "None of the folder's files could be found." : "Every row here has something on it. Clear some rows, or switch time signature."); return; }
+        if (slot >= 4 && ! showAllDeckRows) { showAllDeckRows = true; showAllRowsToggle.setToggleState (true, juce::dontSendNotification); refreshDeckPanelChrome(); refreshSlotLabels(); resized(); }
+        else revealSlot (firstSlot);
+        juce::String msg = juce::String (placed) + (placed == 1 ? " loop is on its own row" : " loops, each on its own row") + " (" + deckLabel (flatDeckIndexForSlot (firstSlot)) + (placed > 1 ? " to " + lastLabel : juce::String()) + ")";
+        if (left > 0) msg << ". " << left << " more didn't fit: clear some rows or switch time signature";
+        showToast (msg);
+    }
+
+    /** Shows the bank that holds a row. */
+    void revealSlot (int slot)
+    {
+        if (slot < 0 || showAllDeckRows) return;
+        const int bank = slot / 4;
+        if (bank != deckBank) { deckBank = bank; refreshDeckPanelChrome(); refreshSlotLabels(); resized(); }
     }
 
     void loadSingleAssetIntoDeckSlot (int flat, int l, const juce::String& assetId)
@@ -13354,7 +13803,7 @@ public:
         if (const double named = ezcue::tempoFromName (file.getFullPathName().toStdString()); named > 0.0) { hint = named; source = "the file name"; }
         else if (libraryBpm > 0.0) { hint = libraryBpm; source = "the LIBRARY"; }
         if (hint <= 0.0)
-            if (std::unique_ptr<juce::AudioFormatReader> reader { formatManager.createReaderFor (file) })
+            if (std::unique_ptr<juce::AudioFormatReader> reader { ezvault::readerFor (formatManager, file).release() })
                 if (const double tagged = embeddedTempoFrom (*reader); tagged > 0.0) { hint = tagged; source = "the file's tag"; }
 
         juce::Component::SafePointer<SessionComponent> safe (this);
@@ -14005,7 +14454,7 @@ public:
             if (job.files[(size_t) l].isEmpty()) continue;
             const juce::File file (job.files[(size_t) l]);
             if (ezlibrary::isRemotePath (file.getFullPathName())) continue;
-            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+            std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, file).release());
             if (reader == nullptr) continue;
             juce::String reason;
             if (! eximport::readerGeometryIsSane (*reader, reason)) continue;
@@ -14027,7 +14476,7 @@ public:
         auto decode = [&fm] (const juce::String& path, std::vector<float>& mono, double& trackRate)
         {
             if (path.isEmpty()) return false;
-            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (juce::File (path)));
+            std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, juce::File (path)).release());
             if (reader == nullptr) return false;
             juce::String reason;
             if (! eximport::readerGeometryIsSane (*reader, reason)) return false;
@@ -14727,7 +15176,7 @@ public:
         if (hint <= 0.0)
             for (auto& f : files)
             {
-                std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (f));
+                std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (formatManager, f).release());
                 if (reader == nullptr) continue;
                 const double tag = embeddedTempoFrom (*reader);
                 if (tag > 0.0) { hint = tag; break; }
@@ -15550,6 +15999,7 @@ public:
                                       + " bank=" + juce::String ((int) cueBank.size()));
 
         serviceSectionPlayback();
+        if (remoteServer != nullptr && (++remoteTicks & 1) == 0) remoteServer->publish (phoneState());
 
         // Owner: per-track outputs are "essential for the app". The spec hid
         // the selector on a stereo device, which made the feature invisible
@@ -16180,6 +16630,8 @@ public:
         std::shared_ptr<const std::vector<float>> left, right;   // owned decoded copy; right may be null (mono -- played to both channels)
         double pos       { 0.0 };
         double rateRatio { 1.0 };
+        std::atomic<bool> waitForBar { false };   // in time: silent until the next bar line
+        double loopLength { 0.0 };                // in time: repeat after this many samples (0 = play once to the end)
         std::atomic<int>   route { 0 };      // the WEB/Library strip's output (a route code)
         std::atomic<float> level { 1.0f };   // the WEB/Library strip's fader, 0 when muted
     };
@@ -16199,15 +16651,36 @@ public:
     // left/right stores are visible too).
     void startLibraryPreview (std::shared_ptr<const std::vector<float>> left,
                                std::shared_ptr<const std::vector<float>> right,
-                               double rateRatio)
+                               double rateRatio, bool onTheBar = false, double loopLengthSamples = 0.0)
     {
         libraryPreview.active = false;
         stopPreview();   // mutual exclusivity: stop the stem-editor preview too (the full method, not a bare flag -- it also restores any Solo Preview mute state)
         std::atomic_store (&libraryPreview.left, std::move (left));
         std::atomic_store (&libraryPreview.right, std::move (right));
-        libraryPreview.pos       = 0.0;
-        libraryPreview.rateRatio = rateRatio;
-        libraryPreview.active    = true;
+        libraryPreview.pos        = 0.0;
+        libraryPreview.rateRatio  = rateRatio;
+        libraryPreview.loopLength = loopLengthSamples;
+        libraryPreview.waitForBar = onTheBar;
+        libraryPreview.active     = true;
+    }
+
+    /** LIBRARY, "In time": while a row is playing, a sound with a known tempo
+        is heard from the next bar line, sped or slowed to the song's tempo
+        (half and double time kept), and repeats over whole bars until it is
+        tapped again. Returns false when it should simply play as it is. */
+    bool startLibraryPreviewInTime (std::shared_ptr<const std::vector<float>> samples, double fileSampleRate, double soundBpm)
+    {
+        if (! transportRunning.load() || soundBpm <= 0.0 || samples == nullptr || samples->empty()
+             || fileSampleRate <= 0.0 || currentSampleRate <= 0.0 || masterTempo.bpm <= 0.0) return false;
+        double speed = masterTempo.bpm / soundBpm;
+        while (speed > 1.42) speed *= 0.5;   // a 70 BPM loop under a 140 song is half time, not twice as fast
+        while (speed < 0.71) speed *= 2.0;
+        const double barInFile = 60.0 / soundBpm * (double) juce::jmax (1, masterTempo.beatsPerBar) * fileSampleRate;
+        const double total = (double) samples->size();
+        const double bars = juce::jmax (1.0, std::round (total / barInFile));
+        const double loopLength = juce::jmin (total - 1.0, bars * barInFile);
+        startLibraryPreview (std::move (samples), nullptr, fileSampleRate / currentSampleRate * speed, true, loopLength);
+        return true;
     }
 
     void stopLibraryPreview() { libraryPreview.active = false; }
@@ -16236,10 +16709,24 @@ public:
         const int    total     = (int) left->size();
         double       pos       = libraryPreview.pos;
         const double rateRatio = libraryPreview.rateRatio;
+        const double loopLength = libraryPreview.loopLength;
         bool         stillActive = true;
 
-        for (int i = 0; i < numSamples; ++i)
+        // in time: nothing until a bar line falls in this block, then from that sample
+        int firstSample = 0;
+        if (libraryPreview.waitForBar.load (std::memory_order_relaxed))
         {
+            if (transportRunning.load (std::memory_order_relaxed))
+            {
+                firstSample = session.barLineInLastBlock (numSamples);
+                if (firstSample < 0) return;
+            }
+            libraryPreview.waitForBar.store (false, std::memory_order_relaxed);   // (the row was stopped meanwhile: just play)
+        }
+
+        for (int i = firstSample; i < numSamples; ++i)
+        {
+            if (loopLength > 1.0 && pos >= loopLength) pos -= loopLength;   // whole bars, round again
             if (pos >= (double) (total - 1)) { stillActive = false; break; }
 
             const int   idx0 = (int) pos;
@@ -16461,7 +16948,7 @@ public:
             // (the tempo and signature are at the top of the window; saying them again here was noise)
             juce::String statusLine = juce::String (transportRunning.load() ? "Playing" : "Ready")
                                      + kDot + "Project: " + projectSelector.getText()
-                                     + kDot + "CPU " + juce::String (lastCpuUsagePercent, 0) + "%";
+                                     + kDot + "CPU " + juce::String (juce::roundToInt (lastCpuUsagePercent)) + "%";
             g.setColour (juce::Colour (performlive::kTextDim));
             g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::plain)));
             auto meterArea = statusContent.removeFromRight (60).reduced (0, 9);
@@ -17193,6 +17680,8 @@ private:
     static constexpr int kMenuIdSaveAs     = 5;
     static constexpr int kMenuIdClose      = 6;
     static constexpr int kMenuIdNewDefault = 7;   // owner: "New from Default Pack" -- see defaultPackFilePath()
+    static constexpr int kMenuIdRemote = 8;        // the computer: let a phone / iPad control it
+    static constexpr int kMenuIdUseAsRemote = 9;   // the phone / iPad: control a computer
     static constexpr int kMenuIdRecentBase = 100;   // + index into recentProjectPaths()
     std::unique_ptr<MySamplesTab> libraryTab;   // UI_SPEC_LIBRARY.md -- the real LIBRARY view
     std::unique_ptr<ezsongs::SongsBrowser> songsBrowser;   // the dock's Songs page -- SongsBrowser.h
@@ -18068,7 +18557,7 @@ private:
             files.sort();
             for (const auto& f : files)
             {
-                std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+                std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, f).release());
                 if (reader == nullptr || reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 10) continue;
                 juce::AudioBuffer<float> buf ((int) reader->numChannels, (int) reader->lengthInSamples);
                 reader->read (&buf, 0, buf.getNumSamples(), 0, true, true);
@@ -18903,16 +19392,93 @@ private:
 };
 
 //==============================================================================
-/** A phone gets the desktop's own screens, scaled to fit: the app is laid
-    out at a comfortable size (at least 1120 x 640) and drawn smaller to fill
-    the phone's landscape screen, inside the notch and home-bar margins. One
-    design, every device; nothing is rearranged, so what a player learns on
-    the PC is where it is on the phone. */
-class PhoneScaler : public juce::Component
+/** What a phone or tablet's window holds.
+
+    On its side, a phone gets the desktop's own screens, scaled to fit: the app
+    is laid out at a comfortable size (at least 1120 x 640) and drawn smaller
+    inside the notch and home-bar margins, so what a player learns on the PC is
+    where it is on the phone. A tablet gets them at full size.
+
+    Upright, a phone gets the one-column PERFORM screen (PhonePerform.h), and
+    the same screen is what a phone or iPad shows while it is a remote for a
+    computer (PhoneRemote.h). */
+class PhoneScaler : public juce::Component, private juce::Timer
 {
 public:
-    PhoneScaler() { addAndMakeVisible (session); setSize (844, 390); }   // an iPhone in landscape, in points
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0c0c17)); }
+    PhoneScaler()
+    {
+        addAndMakeVisible (session);
+        addChildComponent (portrait);
+        addChildComponent (note);
+        note.setJustificationType (juce::Justification::centred);
+        note.setColour (juce::Label::backgroundColourId, juce::Colour (0xf02a2c48));
+        note.setColour (juce::Label::textColourId, juce::Colours::white);
+        note.setFont (juce::Font (juce::FontOptions (13.5f)));
+        note.setMinimumHorizontalScale (0.7f);
+        note.setInterceptsMouseClicks (false, false);
+
+        playbackPage = std::make_unique<ezphone::PhoneView> (session);
+        playbackPage->onOpenSongs = [this] { flash ("Turn the phone on its side to pick songs from the Library."); };
+        playbackPage->onOpenSettings = [this] { session.showSettingsPanel (0); };
+
+        auto* prefs = SessionComponent::getAppSettings();
+        portrait.showScenes   = prefs->getBoolValue ("phoneShowScenes", true);
+        portrait.showGuideRow = prefs->getBoolValue ("phoneShowGuide", true);
+        portrait.showStrip    = prefs->getBoolValue ("phoneShowStrip", true);
+        portrait.onLayoutChanged = [this]
+        {
+            auto* s = SessionComponent::getAppSettings();
+            s->setValue ("phoneShowScenes", portrait.showScenes);
+            s->setValue ("phoneShowGuide", portrait.showGuideRow);
+            s->setValue ("phoneShowStrip", portrait.showStrip);
+            s->saveIfNeeded();
+        };
+        portrait.onCommand = [this] (const ezphone::Command& c)
+        {
+            if (remoteOn) remote.send (c);
+            else
+            {
+                session.phoneCommand (c);
+                if (c.name == "cell")
+                {
+                    const auto& st = portrait.getState();
+                    const int col = c.b - st.page * 4;
+                    if (c.a >= 0 && c.a < 8 && col >= 0 && col < 4 && ! st.rows[c.a].loaded[col])
+                        flash ("Slot armed. Turn the phone on its side and pick a sound in the Library.");
+                }
+            }
+        };
+        portrait.onSettings = [this] { if (remoteOn) showMoreMenu(); else session.showSettingsPanel (0); };
+        portrait.onTab = [this] (int tab) { tabTapped (tab); };
+
+        remote.onState = [this] (const ezphone::PerformState& s) { if (remoteOn) portrait.setState (s); };
+        remote.onStatus = [this] (bool connected, const juce::String& message)
+        {
+            remoteOn = connected;
+            portrait.remoteMode = connected;
+            if (connected) { portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {}); flash ("Connected. This screen now controls the computer."); }
+            else if (message.isNotEmpty()) flash (message);
+            resized();
+        };
+        session.onUseAsRemote = [this] { if (remoteOn) stopRemote(); else showRemoteConnect(); };
+        session.onToast = [this] (const juce::String& t) { if (portrait.isVisible()) flash (t); };
+
+        if (ezphone::forceUpright()) setSize (393, 852);   // an iPhone held upright, in points
+        else setSize (844, 390);                           // and on its side
+        startTimerHz (15);
+    }
+
+    ~PhoneScaler() override
+    {
+        session.onUseAsRemote = nullptr;
+        session.onToast = nullptr;
+        remote.onState = nullptr;
+        remote.onStatus = nullptr;
+        remote.close();
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0c0d1a)); }
+
     void resized() override
     {
         auto area = getLocalBounds();
@@ -18921,14 +19487,129 @@ public:
             area = d->safeAreaInsets.subtractedFrom (area);
        #endif
         if (area.isEmpty()) return;
+
+        const bool upright = area.getHeight() > area.getWidth();
+        const bool showPortrait = remoteOn || upright;
+        portrait.setVisible (showPortrait);
+        session.setVisible (! showPortrait);
+        if (showPortrait)
+        {
+            portrait.setBounds (area);
+            if (session.getWidth() < 400) { session.setTransform ({}); session.setBounds (0, 0, (int) kDesignWidth, (int) kDesignHeight); }   // laid out once, for the day it is shown
+            note.setBounds (area.withTrimmedBottom (66).removeFromBottom (40).reduced (14, 0));
+            note.toFront (false);
+            return;
+        }
+        note.setVisible (false);
+        if (! ezphone::isPhone())   // a tablet: the desktop screens as they are
+        {
+            session.setTransform ({});
+            session.setBounds (getLocalBounds());
+            return;
+        }
         const double scale = juce::jmin (1.0, area.getHeight() / kDesignHeight, area.getWidth() / kDesignWidth);
         session.setTransform (juce::AffineTransform::scale ((float) scale).translated ((float) area.getX(), (float) area.getY()));
         session.setBounds (0, 0, juce::roundToInt (area.getWidth() / scale), juce::roundToInt (area.getHeight() / scale));
     }
+
     SessionComponent& getSession() { return session; }
+    void snapshotTab (int tab) { tabTapped (tab); }   // --snapshot
+
 private:
+    void timerCallback() override
+    {
+        if (portrait.isVisible() && ! remoteOn) portrait.setState (session.phoneState());
+        if (noteTicks > 0 && --noteTicks == 0) note.setVisible (false);
+        if (remoteOn && ! remote.isLinked()) { remoteOn = false; portrait.remoteMode = false; resized(); }
+    }
+
+    void flash (const juce::String& text)
+    {
+        if (! portrait.isVisible()) { session.showToast (text); return; }
+        note.setText (text, juce::dontSendNotification);
+        note.setVisible (true);
+        note.toFront (false);
+        noteTicks = 15 * 4;
+    }
+
+    void tabTapped (int tab)
+    {
+        using V = ezphone::PortraitView;
+        if (tab == V::tabMore) { showMoreMenu(); return; }
+        if (tab == V::tabPerform) { portrait.setTab (tab, nullptr, {}); return; }
+        if (remoteOn)
+        {
+            portrait.setTab (tab, nullptr, "This stays on the computer.\n\nThe remote controls PERFORM: play and stop, tempo, scenes, rows, pads and FX.");
+            return;
+        }
+        if (tab == V::tabPlayback) { portrait.setTab (tab, playbackPage.get(), {}); return; }
+        portrait.setTab (tab, nullptr, juce::String (tab == V::tabLibrary ? "The Library" : "The Mixer")
+                                           + " shows when the phone is on its side.\n\nTurn the phone and the full PerformLive screens appear.");
+    }
+
+    void showMoreMenu()
+    {
+        juce::PopupMenu m;
+        portrait.addLayoutItems (m);
+        m.addSeparator();
+        if (remoteOn) m.addItem ("Stop being a remote", [this] { stopRemote(); });
+        else          m.addItem ("Use as a remote for a computer...", [this] { showRemoteConnect(); });
+        if (! remoteOn) m.addItem ("Settings", [this] { session.showSettingsPanel (0); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (portrait).withParentComponent (this));
+    }
+
+    void stopRemote()
+    {
+        remote.close();
+        remoteOn = false;
+        portrait.remoteMode = false;
+        portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {});
+        resized();
+        flash ("No longer a remote");
+    }
+
+    void showRemoteConnect()
+    {
+        auto* prefs = SessionComponent::getAppSettings();
+        auto host = prefs->getValue ("remoteHost");
+        const auto found = computers.getServices();
+        if (! found.empty()) host = found.front().address.toString();   // a computer on this Wi-Fi with remote control on
+
+        auto* aw = new juce::AlertWindow ("Use as a remote",
+                                          "On the computer, open the project menu in PerformLive and choose Remote control. Enter what it shows.",
+                                          juce::MessageBoxIconType::NoIcon);
+        aw->addTextEditor ("host", host, "Computer");
+        aw->addTextEditor ("code", {}, "Code");
+        aw->addButton ("Connect", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<PhoneScaler> safe (this);
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([safe, aw] (int result)
+        {
+            const auto hostText = aw->getTextEditorContents ("host").trim().substring (0, 45);
+            const auto code = aw->getTextEditorContents ("code").retainCharacters ("0123456789").substring (0, 6);
+            delete aw;
+            if (safe == nullptr || result != 1) return;
+            if (! ezphone::remoteCodeLooksValid (code)) { safe->flash ("The code is the six digits the computer shows."); return; }
+            safe->portrait.remoteName = hostText;
+            if (safe->remote.connectTo (hostText, code, juce::SystemStats::getDeviceDescription()))
+            {
+                SessionComponent::getAppSettings()->setValue ("remoteHost", hostText);   // the address only; the code is typed each time
+                SessionComponent::getAppSettings()->saveIfNeeded();
+            }
+            else
+                safe->flash ("Couldn't reach that computer. Check the address, that Remote control is on, and that both are on the same Wi-Fi.");
+        }), false);
+    }
+
     static constexpr double kDesignWidth = 1120.0, kDesignHeight = 640.0;
     SessionComponent session;
+    ezphone::PortraitView portrait;
+    std::unique_ptr<ezphone::PhoneView> playbackPage;
+    juce::Label note;
+    int noteTicks { 0 };
+    ezphone::RemoteClient remote;
+    bool remoteOn { false };
+    juce::NetworkServiceDiscovery::AvailableServiceList computers { ezphone::kRemoteServiceId, ezphone::kRemoteDiscoveryPort };
 };
 
 /** The app's one screen, whether the window holds it directly or scaled for a phone. */
@@ -18939,6 +19620,246 @@ inline SessionComponent* sessionOf (juce::Component* content)
     return nullptr;
 }
 
+//==============================================================================
+/** --selftest-vault: the protection on store files, with a throw-away secret
+    (the real one on this computer is neither read nor changed). */
+static bool runVaultSelfTest()
+{
+    bool allOk = true;
+    auto check = [&allOk] (const char* what, bool ok) { std::printf ("  [%s] %s\n", ok ? "ok" : "FAIL", what); if (! ok) allOk = false; };
+
+    // the cipher against the published test vector (RFC 8439, 2.4.2)
+    {
+        juce::uint8 key[32]; for (int i = 0; i < 32; ++i) key[i] = (juce::uint8) i;
+        const juce::uint8 nonce[12] = { 0,0,0,0, 0,0,0,0x4a, 0,0,0,0 };
+        juce::String text ("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+        juce::MemoryBlock data (text.toRawUTF8(), text.getNumBytesAsUTF8());
+        ezvault::ChaCha20 (key, nonce).apply (0, (juce::uint8*) data.getData(), data.getSize(), 1);
+        const juce::uint8 first[16] = { 0x6e,0x2e,0x35,0x9a,0x25,0x68,0xf9,0x80,0x41,0xba,0x07,0x28,0xdd,0x0d,0x69,0x81 };
+        const juce::uint8 last[4] = { 0x87,0x4d };
+        const auto* d = (const juce::uint8*) data.getData();
+        check ("the cipher matches its published test vector", data.getSize() == 114 && std::memcmp (d, first, 16) == 0 && d[112] == last[0] && d[113] == last[1]);
+        juce::MemoryBlock part (d + 70, 30);   // decrypting from the middle gives the middle
+        ezvault::ChaCha20 (key, nonce).apply (70, (juce::uint8*) part.getData(), part.getSize(), 1);
+        check ("reading can start anywhere in a file", std::memcmp (part.getData(), text.toRawUTF8() + 70, 30) == 0);
+    }
+
+    ezvault::Bytes32 secretA {}, secretB {};
+    for (size_t i = 0; i < 32; ++i) { secretA[i] = (juce::uint8) (i * 7 + 1); secretB[i] = (juce::uint8) (i * 5 + 3); }
+    ezvault::Device::get().useTestSecret (secretA);
+
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("performlive-vault-test");
+    dir.deleteRecursively();
+    dir.createDirectory();
+    const auto wavFile = dir.getChildFile ("Loop 120bpm.wav");
+    juce::AudioBuffer<float> original (2, 48000);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 48000; ++i) original.setSample (ch, i, 0.5f * std::sin ((float) i * (ch == 0 ? 0.031f : 0.047f)));
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::FileOutputStream> stream (wavFile.createOutputStream());
+        std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), 48000.0, 2, 24, {}, 0));
+        if (writer != nullptr) { stream.release(); writer->writeFromAudioSampleBuffer (original, 0, 48000); }
+    }
+    juce::MemoryBlock plainBytes;
+    wavFile.loadFileAsData (plainBytes);
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+
+    check ("a plain file still opens", ezvault::readerFor (fm, wavFile) != nullptr && ! ezvault::isSealed (wavFile));
+    check ("the file is sealed where it stands", ezvault::sealFile (wavFile) && ezvault::isSealed (wavFile) && ezvault::opensOnThisDevice (wavFile));
+    juce::MemoryBlock sealedBytes;
+    wavFile.loadFileAsData (sealedBytes);
+    check ("on disk it is no longer the audio file", sealedBytes.getSize() == plainBytes.getSize() + (size_t) ezvault::kSealHeaderBytes
+                                                      && std::memcmp ((const char*) sealedBytes.getData() + ezvault::kSealHeaderBytes, plainBytes.getData(), 64) != 0
+                                                      && juce::WavAudioFormat().createReaderFor (wavFile.createInputStream().release(), true) == nullptr);
+    check ("its size inside is the store's size", ezvault::plainSize (wavFile) == (juce::int64) plainBytes.getSize());
+    {
+        auto reader = ezvault::readerFor (fm, wavFile);
+        bool same = reader != nullptr && reader->lengthInSamples == 48000 && reader->numChannels == 2;
+        if (same)
+        {
+            juce::AudioBuffer<float> back (2, 48000);
+            reader->read (&back, 0, 48000, 0, true, true);
+            for (int ch = 0; ch < 2 && same; ++ch)
+                for (int i = 0; i < 48000; i += 37) if (std::abs (back.getSample (ch, i) - original.getSample (ch, i)) > 1.0e-4f) { same = false; break; }
+            juce::AudioBuffer<float> tail (2, 1000);   // a seek, as the loop player does
+            reader->read (&tail, 0, 1000, 40000, true, true);
+            for (int i = 0; i < 1000 && same; i += 13) if (std::abs (tail.getSample (1, i) - original.getSample (1, 40000 + i)) > 1.0e-4f) same = false;
+        }
+        check ("the app plays it back exactly, seeks included", same);
+    }
+    check ("sealing twice changes nothing", ezvault::sealFile (wavFile) && wavFile.getSize() == (juce::int64) sealedBytes.getSize());
+
+    const auto sig = ezvault::signText ("{\"licence\":{\"kind\":\"rent\",\"expires_at\":\"2026-12-01\"}}");
+    check ("a saved licence checks out", ezvault::signatureMatches ("{\"licence\":{\"kind\":\"rent\",\"expires_at\":\"2026-12-01\"}}", sig));
+    check ("an edited licence does not", ! ezvault::signatureMatches ("{\"licence\":{\"kind\":\"buy\",\"expires_at\":\"2026-12-01\"}}", sig)
+                                          && ! ezvault::signatureMatches ("{\"licence\":{\"kind\":\"rent\",\"expires_at\":\"2036-12-01\"}}", sig));
+
+    ezvault::Device::get().useTestSecret (secretB);   // the same files on someone else's computer
+    check ("copied to another computer, the audio does not open", ezvault::isSealed (wavFile) && ! ezvault::opensOnThisDevice (wavFile) && ezvault::readerFor (fm, wavFile) == nullptr);
+    check ("copied to another computer, the licence does not check out", ! ezvault::signatureMatches ("{\"licence\":{\"kind\":\"rent\",\"expires_at\":\"2026-12-01\"}}", sig));
+
+    const auto realNow = juce::Time::currentTimeMillis();
+    ezvault::Device::get().setLastSeenForTest (realNow + (juce::int64) 5 * 86400000);   // as if the clock had been put back five days
+    check ("a clock set back does not turn time back", ezvault::trustedNow() >= realNow + (juce::int64) 5 * 86400000 - 1000);
+    {
+        ezamano::Manifest rental;
+        rental.licenceKind = "rent";
+        rental.expiresAt = realNow + (juce::int64) 1 * 86400000;   // ends tomorrow by the (put-back) clock; ended four days ago in truth
+        check ("so an ended rental stays ended", ! ezamano::licenceStateOf (rental).playable());
+    }
+
+    {
+        const juce::MemoryBlock token ("refresh-token-abc", 17);
+        auto sealed = ezvault::os::seal (token);
+        const bool round = sealed.getSize() > 0 && ! (sealed == token) && ezvault::os::open (sealed) == token;
+        if (sealed.getSize() > 8) ((char*) sealed.getData())[sealed.getSize() / 2] ^= 0x55;
+        check ("the saved sign-in is sealed by the operating system, and a changed one is refused", round && ezvault::os::open (sealed).getSize() == 0);
+    }
+    dir.deleteRecursively();
+    return allOk;
+}
+
+//==============================================================================
+/** --selftest-remote: the remote link, end to end on this one computer. A
+    server and two remotes over 127.0.0.1: one with the wrong code, one with
+    the right one. Also what a remote may and may not send. */
+class RemoteSelfTest : private juce::Timer
+{
+public:
+    RemoteSelfTest()
+    {
+        using S = ezphone::PerformState;
+        std::printf ("Remote control self-test\n");
+        sample.project = "Sunday Live"; sample.bpm = 97.5; sample.scene = 3; sample.meter = "6/8";
+        sample.rows[2].label = "A3"; sample.rows[2].loaded[1] = true; sample.rows[2].name[1] = "Kick"; sample.rows[2].active = true;
+        sample.padOn[4] = true; sample.fxName[0] = "Riser"; sample.master = 0.8f;
+
+        S back;
+        check ("the screen's state survives being sent as text",
+               S::fromJson (sample.toJson(), back) && back.project == "Sunday Live" && std::abs (back.bpm - 97.5) < 1.0e-6 && back.scene == 3
+                 && back.meter == "6/8" && back.rows[2].label == "A3" && back.rows[2].loaded[1] && back.rows[2].name[1] == "Kick" && back.rows[2].active
+                 && back.padOn[4] && ! back.padOn[5] && back.fxName[0] == "Riser" && std::abs (back.master - 0.8f) < 1.0e-4f);
+        check ("text that is not a state is refused", ! S::fromJson ("hello", back) && ! S::fromJson ("{\"rows\":5", back) && ! S::fromJson ("{\"project\":\"x\"}", back));
+        auto big = sample; big.project = juce::String::repeatedString ("x", 500); big.bpm = 1.0e9;
+        check ("an over-long name is cut and a wild number is clamped", S::fromJson (big.toJson(), back) && back.project.length() == 48 && back.bpm <= 400.0);
+
+        ezphone::Command c;
+        check ("a command outside the list is refused", ! ezphone::Command::fromVar (juce::JSON::parse ("{\"cmd\":\"deleteFile\",\"a\":1}"), c)
+                                                         && ! ezphone::Command::fromVar (juce::JSON::parse ("[1,2]"), c));
+        check ("a listed command is read and its numbers are clamped",
+               ezphone::Command::fromVar (juce::JSON::parse ("{\"cmd\":\"pad\",\"a\":9999,\"v\":1e30}"), c) && c.name == "pad" && c.a == 64 && c.v <= 100.0);
+        check ("a pairing code is six digits", ezphone::remoteCodeLooksValid (ezphone::makeRemoteCode()) && ! ezphone::remoteCodeLooksValid ("12345a") && ! ezphone::remoteCodeLooksValid ("1234567"));
+
+        server.onCommand = [this] (const ezphone::Command& cmd) { got = cmd; ++commands; };
+        serverUp = server.startServer ("123456", "self-test");
+        check ("the computer's side starts", serverUp);
+        if (! serverUp) { finish(); return; }
+
+        wrong.onStatus = [this] (bool ok, const juce::String& m) { if (! ok && m.containsIgnoreCase ("code")) wrongRefused = true; if (ok) wrongPaired = true; };
+        wrong.connectTo ("127.0.0.1", "654321", "wrong phone");
+        right.onStatus = [this] (bool ok, const juce::String&) { if (ok) paired = true; };
+        right.onState = [this] (const S& s) { seen = s; ++states; };
+        right.connectTo ("127.0.0.1", "123456", "right phone");
+        startTimer (150);
+    }
+
+private:
+    void check (const char* what, bool ok) { std::printf ("  [%s] %s\n", ok ? "ok" : "FAIL", what); if (! ok) allOk = false; }
+
+    void timerCallback() override
+    {
+        ++ticks;
+        server.publish (sample);
+        if (paired && ! sent) { ezphone::Command c; c.name = "pad"; c.a = 4; right.send (c); sent = true; }
+        if (ticks < 20 && ! (paired && wrongRefused && states > 0 && commands > 0)) return;
+        stopTimer();
+        check ("a remote with the wrong code is turned away", wrongRefused && ! wrongPaired);
+        check ("a remote with the right code is paired", paired && server.numRemotes() == 1);
+        check ("the paired remote receives the screen", states > 0 && seen.project == "Sunday Live" && seen.rows[2].name[1] == "Kick");
+        check ("a tap on the remote reaches the computer, once", commands == 1 && got.name == "pad" && got.a == 4);
+        finish();
+    }
+
+    void finish()
+    {
+        wrong.close(); right.close(); server.stopServer();
+        std::printf ("\n%s\n", allOk ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED");
+        std::fflush (stdout);
+        juce::JUCEApplication::getInstance()->setApplicationReturnValue (allOk ? 0 : 1);
+        juce::JUCEApplication::quit();
+    }
+
+    ezphone::PerformState sample, seen;
+    ezphone::RemoteServer server;
+    ezphone::RemoteClient wrong, right;
+    ezphone::Command got;
+    bool allOk { true }, serverUp { false }, wrongRefused { false }, wrongPaired { false }, paired { false }, sent { false };
+    int ticks { 0 }, states { 0 }, commands { 0 };
+};
+
+//==============================================================================
+/** --snapshot: walks the app's screens and saves a picture of each into the
+    temp folder's "performlive-snapshots", then quits. A way to look at every
+    screen (and to compare before and after a change) without touching the
+    mouse. With --phone or --phone-upright it walks the phone's screens. */
+class SnapshotRun : private juce::Timer
+{
+public:
+    explicit SnapshotRun (juce::Component& contentToDraw) : content (contentToDraw)
+    {
+        folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("performlive-snapshots");
+        folder.createDirectory();
+        auto* s = sessionOf (&content);
+        auto* shell = dynamic_cast<PhoneScaler*> (&content);
+        if (s == nullptr) return;
+        if (shell != nullptr && ezphone::forceUpright())
+        {
+            steps.push_back ({ "upright-perform",  [shell] { shell->snapshotTab (0); } });
+            steps.push_back ({ "upright-playback", [shell] { shell->snapshotTab (1); } });
+            steps.push_back ({ "upright-library",  [shell] { shell->snapshotTab (2); } });
+            steps.push_back ({ "upright-8rows",    [shell, s] { shell->snapshotTab (0); ezphone::Command c; c.name = "rows"; c.a = 1; s->phoneCommand (c); } });
+            steps.push_back ({ "upright-4rows",    [s] { ezphone::Command c; c.name = "rows"; c.a = 0; s->phoneCommand (c); } });
+        }
+        else
+        {
+            const juce::String pre = shell != nullptr ? "phone-" : "";
+            steps.push_back ({ pre + "perform",  [s] { s->snapshotNav (0); } });
+            steps.push_back ({ pre + "library",  [s] { s->snapshotNav (4); } });
+            steps.push_back ({ pre + "mixer",    [s] { s->snapshotNav (4); s->snapshotNav (5); } });
+            steps.push_back ({ pre + "playback", [s] { s->snapshotNav (5); s->snapshotNav (1); } });
+            steps.push_back ({ pre + "store",    [s] { s->snapshotNav (3); } });
+            steps.push_back ({ pre + "perform-again", [s] { s->snapshotNav (0); } });
+        }
+        startTimer (3500);   // the project and its sounds load first
+    }
+
+private:
+    void timerCallback() override
+    {
+        if (pending.isNotEmpty())
+        {
+            const auto image = content.createComponentSnapshot (content.getLocalBounds(), true, 1.0f);
+            auto file = folder.getChildFile (pending + ".png");
+            file.deleteFile();
+            if (auto out = file.createOutputStream()) juce::PNGImageFormat().writeImageToStream (image, *out);
+            pending.clear();
+        }
+        if (next >= steps.size()) { stopTimer(); juce::JUCEApplication::quit(); return; }
+        steps[next].second();
+        pending = steps[next].first;
+        ++next;
+        startTimer (1800);
+    }
+
+    juce::Component& content;
+    juce::File folder;
+    std::vector<std::pair<juce::String, std::function<void()>>> steps;
+    size_t next { 0 };
+    juce::String pending;
+};
+
 class MainWindow : public juce::DocumentWindow
 {
 public:
@@ -18946,13 +19867,18 @@ public:
         : DocumentWindow (name, juce::Colour (0xff141422), DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar (true);
+       #if JUCE_IOS || JUCE_ANDROID
+        setContentOwned (new PhoneScaler(), true);   // phones and tablets: the shell that can also be a remote
+       #else
         if (ezphone::isPhone()) setContentOwned (new PhoneScaler(), true);
         else setContentOwned (new SessionComponent(), true);
+       #endif
        #if JUCE_IOS || JUCE_ANDROID
         setFullScreen (true);   // a tablet or phone app owns the screen; there is no window to move or resize
        #else
         setResizable (true, true);
-        if (ezphone::isPhone()) centreWithSize (844, 390 + 32);   // --phone: a phone in landscape, on a desktop, for testing
+        if (ezphone::forceUpright()) centreWithSize (393, 852);   // --phone-upright: a phone held upright, on a desktop, for testing
+        else if (ezphone::isPhone()) centreWithSize (844, 390 + 32);   // --phone: a phone in landscape, on a desktop, for testing
         else centreWithSize (getWidth(), getHeight());
        #endif
         setVisible (true);
@@ -19850,7 +20776,7 @@ public:
     bool moreThanOneInstanceAllowed() override
     {
         const auto params = getCommandLineParameters();
-        return params.contains (ezinst::kScannerProcessUID) || params.contains ("--selftest") || params.contains ("--list-audio-devices")
+        return params.contains (ezinst::kScannerProcessUID) || params.contains ("--selftest") || params.contains ("--phone") || params.contains ("--snapshot") || params.contains ("--list-audio-devices")
             || params.contains ("--scan-plugins") || params.contains ("--test-instrument") || params.contains ("--detect-tempo") || params.contains ("--dump-tempo-set");
     }
 
@@ -19878,6 +20804,7 @@ public:
     void initialise (const juce::String& commandLine) override
     {
         if (commandLine.contains ("--phone")) ezphone::forcePhoneLayout() = true;   // the phone screen on a desktop, for testing
+        if (commandLine.contains ("--phone-upright")) ezphone::forceUpright() = true;
         // PX-D: launched by ourselves as the plugin-scanner worker? Then this
         // process only probes plugin files and reports back -- no window, no
         // audio, no project. A plugin that crashes here crashes only here.
@@ -19957,7 +20884,7 @@ public:
             {
                 const double expected = ezcue::tempoFromName (f.getFullPathName().toStdString());
                 if (expected <= 0.0) continue;
-                std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+                std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, f).release());
                 if (reader == nullptr || reader->sampleRate <= 0.0) continue;
                 const double sr = reader->sampleRate;
                 const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 60.0));
@@ -20028,7 +20955,7 @@ public:
             std::printf ("%-58s %6s %7s %7s %5s %6s\n", "file", "name", "old", "new", "conf", "ms");
             for (const auto& f : files)
             {
-                std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+                std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, f).release());
                 if (reader == nullptr) { std::printf ("%-58s  (cannot read)\n", f.getFileName().substring (0, 58).toRawUTF8()); continue; }
                 const double sr = reader->sampleRate;
                 const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 95.0));
@@ -20108,6 +21035,36 @@ public:
             return;
         }
 
+        if (commandLine.contains ("--selftest-libraryfilters"))
+        {
+            std::printf ("Library tempo / key filter self-test\n");
+            bool ok = true;
+            auto check = [&ok] (const char* what, bool pass) { std::printf ("  [%s] %s\n", pass ? "ok" : "FAIL", what); if (! pass) ok = false; };
+            check ("120 fits a 120 song; so do 60 and 240 (half and double time)", MySamplesTab::tempoFits (120, 120) && MySamplesTab::tempoFits (60, 120) && MySamplesTab::tempoFits (240, 120));
+            check ("within 6 % still fits; 100 does not fit 120", MySamplesTab::tempoFits (126, 120) && MySamplesTab::tempoFits (114, 120) && ! MySamplesTab::tempoFits (100, 120));
+            check ("an unknown tempo never fits", ! MySamplesTab::tempoFits (0, 120) && ! MySamplesTab::tempoFits (120, 0));
+            check ("keys are read however they were typed", MySamplesTab::keyIndexOf ("C") == 0 && MySamplesTab::keyIndexOf ("Am") == 9 && MySamplesTab::keyIndexOf ("c#") == 1
+                                                             && MySamplesTab::keyIndexOf ("Db maj") == 1 && MySamplesTab::keyIndexOf ("F# minor") == 6 && MySamplesTab::keyIndexOf (" Bb") == 10
+                                                             && MySamplesTab::keyIndexOf ("Cb") == 11);
+            check ("something that isn't a key is not a key", MySamplesTab::keyIndexOf ("") == -1 && MySamplesTab::keyIndexOf ("Loop") == -1 && MySamplesTab::keyIndexOf ("120") == -1);
+            ezlibrary::LibraryEntry named; named.name = "Praise Groove 96bpm";
+            ezlibrary::LibraryEntry known; known.name = "Groove"; known.detectedBpm = 132.0;
+            check ("a tempo comes from the library, or from the name", std::abs (MySamplesTab::tempoOf (named) - 96.0) < 0.01 && std::abs (MySamplesTab::tempoOf (known) - 132.0) < 0.01);
+            std::printf ("\n%s\n", ok ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED");
+            setApplicationReturnValue (ok ? 0 : 1);
+            quit();
+            return;
+        }
+        if (commandLine.contains ("--selftest-vault"))
+        {
+            std::printf ("Store protection self-test\n");
+            const bool ok = runVaultSelfTest();
+            std::printf ("\n%s\n", ok ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED");
+            setApplicationReturnValue (ok ? 0 : 1);
+            quit();
+            return;
+        }
+        if (commandLine.contains ("--selftest-remote")) { remoteSelfTest = std::make_unique<RemoteSelfTest>(); return; }
         if (commandLine.contains ("--selftest-persistence"))
         {
             std::printf ("Milestone 12 persistence self-test\n");
@@ -20198,7 +21155,7 @@ public:
             {
                 const double truth = ezcue::tempoFromName (file.getFullPathName().toStdString());
                 if (truth <= 0.0) { ++noName; continue; }
-                std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+                std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, file).release());
                 if (reader == nullptr) continue;
                 const double sr = reader->sampleRate;
                 const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 95.0));
@@ -20297,6 +21254,7 @@ public:
         }
 
         mainWindow.reset (new MainWindow (performbeta::kLabel));
+        if (commandLine.contains ("--snapshot")) snapshotRun = std::make_unique<SnapshotRun> (*mainWindow->getContentComponent());
         juce::Logger::writeToLog ("Startup: main window created at " + juce::String ((juce::int64) (juce::Time::getMillisecondCounter() - appStartMs)) + " ms since the process started");
 
         // The store's link opens this app. Registered for the current user on
@@ -20333,6 +21291,8 @@ public:
     }
     void shutdown() override
     {
+        snapshotRun.reset();
+        remoteSelfTest.reset();
         if (cliScan != nullptr) cliScan->stopThread (5000);
         juce::Logger::writeToLog ("PerformLive shutting down cleanly");
         mainWindow = nullptr;
@@ -20356,6 +21316,8 @@ public:
 
 private:
     std::unique_ptr<MainWindow> mainWindow;
+    std::unique_ptr<SnapshotRun> snapshotRun;   // --snapshot
+    std::unique_ptr<RemoteSelfTest> remoteSelfTest;   // --selftest-remote
     std::unique_ptr<creators::BetaEndedWindow> expiredWindow;   // shown instead of mainWindow once the beta has ended
     std::unique_ptr<PerformLookAndFeel> performLookAndFeel;   // app-wide font stack -- see its class comment
     std::unique_ptr<juce::FileLogger> fileLogger;

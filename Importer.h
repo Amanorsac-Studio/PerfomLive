@@ -22,6 +22,7 @@
 // ============================================================================
 #pragma once
 #include <JuceHeader.h>
+#include "StoreVault.h"      // ezvault::readerFor: sealed store files read like any other
 #include "Library.h"
 #include "EzDSP.h"
 #include "CueDetect.h"     // ezcue::tempoFromName: "Loop1-135bpm", "Song - 90 BPM", "bless-the-lord-125"
@@ -160,7 +161,7 @@ inline ImportResult importFile (ezlibrary::Library& library, const juce::File& s
         return result;
     }
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (sourceFile));
+    std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (formatManager, sourceFile).release());
     if (reader == nullptr)
     {
         result.errorMessage = "Unrecognized or undecodable audio format: " + sourceFile.getFileName();
@@ -318,7 +319,7 @@ inline AnalyzedImport analyzeImportFile (const juce::File& sourceFile, juce::Aud
         return out;
     }
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (sourceFile));
+    std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (formatManager, sourceFile).release());
     if (reader == nullptr)
     {
         out.errorMessage = "Unrecognized or undecodable audio format: " + sourceFile.getFileName();

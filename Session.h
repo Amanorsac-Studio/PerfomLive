@@ -133,6 +133,20 @@ public:
     Tempo deckTempo (int deckIdx) const { return effectiveTempo (deckIdx); }
     int64_t  masterPosition() const { return masterPos; }
 
+    /** Audio thread, straight after a block was rendered: the sample in that
+        block a bar line fell on (0 .. numSamples - 1), or -1 when none did.
+        The LIBRARY's in-time audition starts there. */
+    int barLineInLastBlock (int numSamples) const
+    {
+        const int64_t barLen = barLengthSamples (effectiveTempo (active), deviceSampleRate);
+        if (barLen <= 0 || numSamples <= 0) return -1;
+        const int64_t start = masterPos - (int64_t) numSamples;
+        int64_t into = (start - barOrigin.load (std::memory_order_relaxed)) % barLen;
+        if (into < 0) into += barLen;
+        const int64_t offset = into == 0 ? 0 : barLen - into;
+        return offset < (int64_t) numSamples ? (int) offset : -1;
+    }
+
     // Milestone 5 (M5-T4): a narrower, different question than activeDeck()
     // -- "is the audio thread actually reading this deck's layers right
     // now." Outside any crossfade the two always agree; they diverge only

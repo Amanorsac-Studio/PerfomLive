@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "ProductPaths.h"
+#include "StoreVault.h"   // sealed audio, signed manifests, the trusted clock
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -61,39 +62,10 @@ namespace ezamano
 //  simply asks for a sign-in again. Mac and iPad: the file sits in the user's
 //  own Application Support folder, which the OS keeps per user.
 //==============================================================================
-namespace secrets
+namespace secrets   // the operating system's own protection: StoreVault.h
 {
-   #if JUCE_WINDOWS
-    inline juce::MemoryBlock seal (const juce::MemoryBlock& plain)
-    {
-        if (plain.getSize() == 0) return {};
-        static const char* entropyText = "PerformLive/amanorsac-store/v1";
-        DATA_BLOB in {}; in.pbData = (BYTE*) plain.getData(); in.cbData = (DWORD) plain.getSize();
-        DATA_BLOB entropy {}; entropy.pbData = (BYTE*) entropyText; entropy.cbData = (DWORD) std::strlen (entropyText);
-        DATA_BLOB out {};
-        if (! CryptProtectData (&in, L"PerformLive", &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
-        juce::MemoryBlock result (out.pbData, out.cbData);
-        juce::zeromem (out.pbData, out.cbData);
-        LocalFree (out.pbData);
-        return result;
-    }
-    inline juce::MemoryBlock open (const juce::MemoryBlock& sealed)
-    {
-        if (sealed.getSize() == 0) return {};
-        static const char* entropyText = "PerformLive/amanorsac-store/v1";
-        DATA_BLOB in {}; in.pbData = (BYTE*) sealed.getData(); in.cbData = (DWORD) sealed.getSize();
-        DATA_BLOB entropy {}; entropy.pbData = (BYTE*) entropyText; entropy.cbData = (DWORD) std::strlen (entropyText);
-        DATA_BLOB out {};
-        if (! CryptUnprotectData (&in, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
-        juce::MemoryBlock result (out.pbData, out.cbData);
-        juce::zeromem (out.pbData, out.cbData);
-        LocalFree (out.pbData);
-        return result;
-    }
-   #else
-    inline juce::MemoryBlock seal (const juce::MemoryBlock& b) { return b; }
-    inline juce::MemoryBlock open (const juce::MemoryBlock& b) { return b; }
-   #endif
+    inline juce::MemoryBlock seal (const juce::MemoryBlock& plain)  { return ezvault::os::seal (plain); }
+    inline juce::MemoryBlock open (const juce::MemoryBlock& sealed) { return ezvault::os::open (sealed); }
 }
 
 inline constexpr const char* kSiteUrl      = "https://amanorsac.studio";
@@ -341,7 +313,7 @@ struct LicenceState
     }
 };
 
-inline LicenceState licenceStateOf (const Manifest& m, juce::int64 nowMs = juce::Time::currentTimeMillis())
+inline LicenceState licenceStateOf (const Manifest& m, juce::int64 nowMs = ezvault::trustedNow())   // a clock set back does not revive a rental
 {
     LicenceState s;
     if (m.licenceKind.isEmpty()) return s;
@@ -512,7 +484,11 @@ inline juce::String versionIdOfFile (const juce::File& f)
     return versionIdLooksValid (id) ? id : juce::String();
 }
 
-inline std::optional<Manifest> readSavedManifest (const juce::String& versionId)
+inline juce::File manifestSignatureFor (const juce::String& versionId) { return versionFolder (versionId).getChildFile ("manifest.sig"); }
+
+/** The saved manifest as it is on disk, signed or not. Only for comparing
+    file tags when a download resumes -- never for deciding what may play. */
+inline std::optional<Manifest> readSavedManifestUnverified (const juce::String& versionId)
 {
     if (! versionIdLooksValid (versionId)) return std::nullopt;
     const auto f = manifestFileFor (versionId);
@@ -524,11 +500,34 @@ inline std::optional<Manifest> readSavedManifest (const juce::String& versionId)
     return m;
 }
 
+/** The saved manifest, only if it is exactly what this app wrote after the
+    store sent it. A manifest edited by hand (a rental's end date, "rent" to
+    "buy"), copied from another computer, or saved before signing existed is
+    not accepted: the pack comes from the store again, which checks the
+    account. */
+inline std::optional<Manifest> readSavedManifest (const juce::String& versionId)
+{
+    if (! versionIdLooksValid (versionId)) return std::nullopt;
+    const auto f = manifestFileFor (versionId);
+    const auto sig = manifestSignatureFor (versionId);
+    if (! f.existsAsFile() || f.getSize() > 4 * 1024 * 1024 || ! sig.existsAsFile() || sig.getSize() > 256) return std::nullopt;
+    const auto text = f.loadFileAsString();
+    if (! ezvault::signatureMatches (text, sig.loadFileAsString())) return std::nullopt;
+    const auto v = juce::JSON::parse (text);
+    if (! v.isObject()) return std::nullopt;
+    auto m = parseManifest (v);
+    if (m.versionId != versionId) return std::nullopt;
+    return m;
+}
+
 inline bool saveManifest (const Manifest& m)
 {
     const auto f = manifestFileFor (m.versionId);
     f.getParentDirectory().createDirectory();
-    return f.replaceWithText (juce::JSON::toString (m.raw));
+    const auto text = juce::JSON::toString (m.raw);
+    if (! f.replaceWithText (text)) return false;
+    // signed over what is actually on disk (line endings included)
+    return manifestSignatureFor (m.versionId).replaceWithText (ezvault::signText (f.loadFileAsString()));
 }
 
 /** "performlive://install/<id>" (or the bare id after --install) -> the id, or "". */
@@ -629,7 +628,7 @@ public:
                              it.versionKind = v.getProperty ("version_kind", "").toString();
                              it.purchasedAt = parseIsoTime (v.getProperty ("purchased_at", "").toString());
                              it.expiresAt   = parseIsoTime (v.getProperty ("expires_at", "").toString());
-                             it.installed   = manifestFileFor (it.versionId).existsAsFile();
+                             it.installed   = readSavedManifest (it.versionId).has_value();   // an unsigned or edited manifest is "not installed": it is fetched again
                              items.push_back (it);
                          }
                  if (cb) cb (r, std::move (items));
@@ -1080,7 +1079,7 @@ private:
         if (m.versionId != versionId) return Result::failure ("The store answered with a different song.", "bad_manifest");
         if (m.tracks.empty()) return Result::failure (m.isPack() ? "That pack has no loops yet." : "That song has no tracks yet.", "no_tracks");
 
-        const auto previous = readSavedManifest (versionId);
+        const auto previous = readSavedManifestUnverified (versionId);
         const auto folder = versionFolder (versionId);
         folder.createDirectory();
         if (m.isPack()) folder.getChildFile ("loops").createDirectory();
@@ -1098,7 +1097,9 @@ private:
             if (cancelRequested.load()) return Result::failure ("Install cancelled.", "cancelled");
             const auto dest = folder.getChildFile (t.fileName());
             bool unchanged = false;
-            if (previous && dest.existsAsFile() && dest.getSize() == t.bytes && t.etag.isNotEmpty())
+            // already here, the same bytes, and readable on this device (plain from an older build, or sealed here)
+            if (previous && dest.existsAsFile() && ezvault::plainSize (dest) == t.bytes && t.etag.isNotEmpty()
+                 && (! ezvault::isSealed (dest) || ezvault::opensOnThisDevice (dest)))
                 for (const auto& pt : previous->tracks)
                     if (pt.fileKey() == t.fileKey() && pt.etag == t.etag) { unchanged = true; break; }
             if (! unchanged)
@@ -1120,6 +1121,8 @@ private:
                 }
                 if (! dr.ok) return dr;
             }
+            // encrypted where it stands: the plain file never outlives the download
+            if (! ezvault::sealFile (dest)) return Result::failure ("Couldn't protect " + t.displayName() + " on disk. Check the free space and try again.", "seal_failed");
             inst.files[t.fileKey()] = dest;
             done += juce::jmax ((juce::int64) 1, t.bytes);
         }

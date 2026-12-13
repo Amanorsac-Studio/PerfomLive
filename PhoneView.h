@@ -304,7 +304,7 @@ private:
         const int song = host.currentSongIndex();
         g.setColour (tk::bright);
         g.setFont (juce::Font (juce::FontOptions (21.0f, juce::Font::bold)));
-        g.drawText (song >= 0 ? host.songName (song) : juce::String ("No song cued -- tap Songs"), r.removeFromTop (28), juce::Justification::centredLeft, true);
+        g.drawText (song >= 0 ? host.songName (song) : juce::String ("No song cued"), r.removeFromTop (28), juce::Justification::centredLeft, true);
 
         const double bpm = host.tempoBpm(), heading = host.pendingTempoBpm();
         juce::String line = juce::String (bpm, std::abs (bpm - std::round (bpm)) < 0.05 ? 0 : 1) + " BPM";
@@ -352,7 +352,7 @@ private:
             g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.1f));
             g.drawText (t, a, juce::Justification::centredLeft, false);
         };
-        title (sectionsTitle, sectionButtons.isEmpty() ? "SECTIONS  -  none yet (add them in PLAYBACK on a bigger screen, or Auto)" : "SECTIONS");
+        title (sectionsTitle, sectionButtons.isEmpty() ? "SECTIONS  -  NONE YET" : "SECTIONS");
         title (tracksTitle, "TRACKS  -  TAP TO MUTE");
         title (setlistTitle, "SETLIST");
     }

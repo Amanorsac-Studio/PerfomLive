@@ -53,7 +53,7 @@
   <EXPORTFORMATS>
     <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidTargetSDK="35"
                    androidInternetNeeded="1" androidRecordAudioPermission="1" androidReadMediaAudioPermission="1"
-                   androidExternalReadNeeded="1" androidScreenOrientation="landscape"
+                   androidExternalReadNeeded="1" androidScreenOrientation="unspecified"
                    androidArchitectures="arm64-v8a armeabi-v7a x86_64" androidVersionCode="600"
                    bigIcon="vFdTkr">
       <CONFIGURATIONS>

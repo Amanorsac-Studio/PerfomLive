@@ -45,14 +45,14 @@ if (IOS)
         BUILD_VERSION "${PERFORMLIVE_BUILD_NUMBER}"
         TARGETED_DEVICE_FAMILY "1,2"   # iPhone and iPad: one app, one TestFlight; a phone shows the same screens, scaled (PhoneScaler)
         IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         REQUIRES_FULL_SCREEN TRUE
         STATUS_BAR_HIDDEN TRUE
         FILE_SHARING_ENABLED TRUE
         BACKGROUND_AUDIO_ENABLED TRUE
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "PerformLive plays your microphone or instrument through its LIVE tracks when you switch one on."
-        PLIST_TO_MERGE "<plist><dict><key>LSSupportsOpeningDocumentsInPlace</key><true/><key>ITSAppUsesNonExemptEncryption</key><false/><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.amanorsac.performlive.store</string><key>CFBundleURLSchemes</key><array><string>performlive</string></array></dict></array></dict></plist>")
+        PLIST_TO_MERGE "<plist><dict><key>NSLocalNetworkUsageDescription</key><string>PerformLive uses your Wi-Fi to work as a remote for PerformLive on your computer, when you choose Use as a remote.</string><key>LSSupportsOpeningDocumentsInPlace</key><true/><key>ITSAppUsesNonExemptEncryption</key><false/><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.amanorsac.performlive.store</string><key>CFBundleURLSchemes</key><array><string>performlive</string></array></dict></array></dict></plist>")
 elseif (APPLE)
     # Hardened runtime is required for notarisation. LIVE 1-4 tracks open audio
     # inputs, so the hardened runtime needs the audio-input entitlement and
@@ -227,3 +227,7 @@ target_link_libraries(EzPlay PRIVATE
 # launched or installed (it used to be read from a logo.png beside the exe).
 juce_add_binary_data(PerformLiveArt SOURCES logo.png)
 target_link_libraries(EzPlay PRIVATE PerformLiveArt)
+if(APPLE)
+    # StoreVault.h keeps the device key in the Keychain
+    target_link_libraries(EzPlay PRIVATE "-framework Security" "-framework CoreFoundation")
+endif()

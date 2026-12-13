@@ -28,6 +28,7 @@
 #include <map>
 #include <functional>
 #include <optional>
+#include "StoreVault.h"      // ezvault::readerFor: sealed store files read like any other
 #include "ProductPaths.h"
 
 namespace ezsongs
@@ -341,7 +342,7 @@ inline juce::File renderGroupMix (const Song& song, const StemGroup& group, juce
     double rate = 0.0;
     for (const auto& f : group.files)
     {
-        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+        std::unique_ptr<juce::AudioFormatReader> reader (ezvault::readerFor (fm, f).release());
         if (reader == nullptr || reader->lengthInSamples <= 0 || reader->lengthInSamples > 200'000'000) continue;
         if (rate <= 0.0) rate = reader->sampleRate;
         if (std::abs (reader->sampleRate - rate) > 1.0) continue;
@@ -371,6 +372,9 @@ inline juce::File renderGroupMix (const Song& song, const StemGroup& group, juce
     juce::AudioBuffer<float> mix (chans, 2, (int) left.size());
     writer->writeFromAudioSampleBuffer (mix, 0, mix.getNumSamples());
     writer.reset();
+    // a mix of protected stems is protected too
+    for (const auto& f : group.files)
+        if (ezvault::isSealed (f)) { ezvault::sealFile (out); break; }
     return out.existsAsFile() ? out : group.files.front();
 }
 

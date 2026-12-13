@@ -14,6 +14,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "StoreVault.h"      // ezvault::readerFor: sealed store files read like any other
 #include "TempoDetect.h"
 
 namespace ezloop
@@ -40,7 +41,7 @@ inline void detectFileTempo (const juce::File& file, std::function<void (eztempo
         eztempo::Result result;
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
-        if (std::unique_ptr<juce::AudioFormatReader> reader { fm.createReaderFor (file) })
+        if (std::unique_ptr<juce::AudioFormatReader> reader { ezvault::readerFor (fm, file).release() })
         {
             const double sr = reader->sampleRate;
             const int total = (int) std::min ((juce::int64) reader->lengthInSamples, (juce::int64) (sr * 95.0));
@@ -309,7 +310,7 @@ private:
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
-        if (std::unique_ptr<juce::AudioFormatReader> reader { fm.createReaderFor (f) })
+        if (std::unique_ptr<juce::AudioFormatReader> reader { ezvault::readerFor (fm, f).release() })
             return reader->sampleRate > 0.0 ? (double) reader->lengthInSamples / reader->sampleRate : 0.0;
         return 0.0;
     }
