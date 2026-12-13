@@ -108,4 +108,25 @@ inline bool embeddedResource (const char* filename, juce::MemoryBlock& out)
     return false;
 }
 
+/** iPhone/iPad: every app update moves the app's own folder, so a full path an
+    earlier build saved points nowhere. Maps it onto this build's folder; any
+    other path comes back unchanged. (ezlibrary::relocatedIfAppMoved is the same
+    rule for the library, which does not include this header.) */
+inline juce::File relocatedIfAppMoved (const juce::File& f)
+{
+   #if JUCE_IOS
+    const auto p = f.getFullPathName();
+    if (p.isEmpty() || f.exists()) return f;
+    const auto home = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getParentDirectory();
+    for (const char* marker : { "/Documents/", "/Library/", "/tmp/" })
+    {
+        const int i = p.indexOf (marker);
+        if (i < 0) continue;
+        const auto moved = home.getChildFile (p.substring (i + 1));
+        if (moved.isAChildOf (home) && moved.exists()) return moved;
+    }
+   #endif
+    return f;
+}
+
 } // namespace productpaths

@@ -4945,25 +4945,23 @@ private:
         auto area = getLocalBounds();
         titleLabel.setVisible (false);
 
-        // 1: search, with + FOLDER and + IMPORT beside it
+        // Minimal, like HarmonieMD's library: search and the main kinds; the
+        // FILTERS toggle shows the rest (tempo, key, sort, view, folders, import).
+
+        // 1: search, with FILTERS beside it
         auto row = area.removeFromTop (52).reduced (10, 4);
-        importButton.setBounds (row.removeFromRight (84));
-        row.removeFromRight (6);
-        newFolderButton.setBounds (row.removeFromRight (84));
+        extrasButton.setBounds (row.removeFromRight (84));
         row.removeFromRight (6);
         searchBox.setBounds (row);
 
-        // 2: the categories, sliding sideways, then grid / list
+        // 2: the kinds, sliding sideways (all of them while FILTERS is open)
         row = area.removeFromTop (44).reduced (10, 2);
-        listViewButton.setBounds (row.removeFromRight (40));
-        row.removeFromRight (4);
-        gridViewButton.setBounds (row.removeFromRight (40));
-        row.removeFromRight (8);
         filterViewport.setBounds (row);
         {
             int x = 0;
             for (auto* b : filterButtons)
             {
+                if (! b->isVisible()) continue;
                 const auto f = b->getLookAndFeel().getTextButtonFont (*b, 40);
                 const int w = juce::GlyphArrangement::getStringWidthInt (f, b->getButtonText()) + 22;
                 b->setBounds (x, 0, w, row.getHeight());
@@ -4972,8 +4970,20 @@ private:
             filterStrip.setSize (juce::jmax (row.getWidth(), x - 4), row.getHeight());
         }
 
-        // 3: In time, tempo, key and sort share one line
-        row = area.removeFromTop (44).reduced (10, 2);
+        // 3 and 4 (FILTERS open): In time, tempo, key and sort; then view, + FOLDER, + IMPORT
+        if (compactExtras)
+        {
+            auto tools = area.removeFromTop (44).reduced (10, 2);
+            importButton.setBounds (tools.removeFromRight (84));
+            tools.removeFromRight (6);
+            newFolderButton.setBounds (tools.removeFromRight (84));
+            tools.removeFromRight (6);
+            gridViewButton.setBounds (tools.removeFromLeft (40));
+            tools.removeFromLeft (4);
+            listViewButton.setBounds (tools.removeFromLeft (40));
+        }
+        row = compactExtras ? area.removeFromTop (44).reduced (10, 2) : juce::Rectangle<int>();
+        if (compactExtras)
         {
             const int gap = 6;
             const int inTimeW = 70;
@@ -6223,6 +6233,22 @@ private:
     juce::Component* songsPanel { nullptr };               // the SONGS category's panel, owned by the host
     std::function<void (const juce::String&)> onSongsSearch;
     bool compact { false };                                // setCompact: a phone held upright
+    bool compactExtras { false };                          // compact: the FILTERS toggle shows tempo, key, sort, view, folders, import
+    juce::TextButton extrasButton { "FILTERS" };           // compact: shows or hides everything but search and the main kinds
+    static bool isMainKind (const juce::String& label) { return label == "ALL" || label == "LOOPS" || label == "SONGS" || label == "FX"; }
+    void applyCompactVisibility()
+    {
+        const bool full = ! compact || compactExtras;
+        for (juce::Component* c : { (juce::Component*) &importButton, (juce::Component*) &newFolderButton,
+                                    (juce::Component*) &gridViewButton, (juce::Component*) &listViewButton,
+                                    (juce::Component*) &inTimeButton, (juce::Component*) &tempoBox,
+                                    (juce::Component*) &keyBox, (juce::Component*) &sortBox })
+            c->setVisible (full);
+        for (auto* b : filterButtons) b->setVisible (full || isMainKind (b->getButtonText()) || b->getToggleState());
+        extrasButton.setVisible (compact);
+        extrasButton.setToggleState (compactExtras, juce::dontSendNotification);
+        extrasButton.setButtonText (compactExtras ? "HIDE" : "FILTERS");
+    }
     juce::Viewport filterViewport;                          // the categories, sliding sideways, when compact
     juce::Component filterStrip;
 public:
@@ -6249,6 +6275,15 @@ public:
         juce::Component& filterParent = compact ? static_cast<juce::Component&> (filterStrip) : *this;
         for (auto* b : filterButtons) filterParent.addAndMakeVisible (b);
         filterViewport.setVisible (compact);
+        if (extrasButton.getParentComponent() == nullptr)
+        {
+            addChildComponent (extrasButton);
+            extrasButton.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff151527u));
+            extrasButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7c5cffu));
+            extrasButton.onClick = [this] { compactExtras = ! compactExtras; applyCompactVisibility(); resized(); };
+        }
+        if (compact) { compactExtras = false; if (! listViewActive) setListView (true); }   // a phone: one row per sound, like HarmonieMD's library
+        applyCompactVisibility();
         resized();
     }
     bool isCompact() const { return compact; }
@@ -15611,11 +15646,36 @@ public:
         for (const auto& t : m->tracks)
         {
             const auto f = inst.folder.getChildFile (t.fileName());
-            if (! f.existsAsFile() || f.getSize() != t.bytes) { installStoreVersion (id); return; }   // something is missing: fetch it
+            // sealed files carry a 36-byte header, so compare the audio inside; one sealed on
+            // another device (or under an older device secret) can't play here: fetch it again
+            if (! f.existsAsFile() || ezvault::plainSize (f) != t.bytes
+                 || (ezvault::isSealed (f) && ! ezvault::opensOnThisDevice (f))) { installStoreVersion (id); return; }
             inst.files[t.fileKey()] = f;
         }
         if (m->isPack()) { addPackToLibrary (inst); return; }
         prepareInstalledSong (inst);
+    }
+
+    /** A pack already on this device: make sure every loop is in the library and
+        points at the file this build can read. False when a file is missing or
+        can't be opened here, so the caller fetches the pack again. */
+    bool relinkInstalledPack (const juce::String& id)
+    {
+        auto m = ezamano::readSavedManifest (id);
+        if (! m || ! m->isPack()) return false;
+        if (! ezamano::licenceStateOf (*m).playable()) return true;   // ended: nothing to relink, nothing to fetch
+        ezamano::Installed inst;
+        inst.manifest = *m;
+        inst.folder = ezamano::versionFolder (id);
+        for (const auto& t : m->tracks)
+        {
+            const auto f = inst.folder.getChildFile (t.fileName());
+            if (! f.existsAsFile() || ezvault::plainSize (f) != t.bytes
+                 || (ezvault::isSealed (f) && ! ezvault::opensOnThisDevice (f))) return false;
+            inst.files[t.fileKey()] = f;
+        }
+        addPackToLibrary (inst, true, true);
+        return true;
     }
 
     /** A loop pack: every loop becomes a LOOPS entry in the library, read in
@@ -15624,11 +15684,12 @@ public:
         updates the same entries; loops the pack no longer has are taken out. */
     std::set<juce::String> storePackIds;   // version ids the store's library says are packs
 
-    void addPackToLibrary (const ezamano::Installed& inst, bool quiet = false)
+    void addPackToLibrary (const ezamano::Installed& inst, bool quiet = false, bool silent = false)
     {
         const auto& m = inst.manifest;
         storePackIds.insert (m.versionId);
         storePackLane[m.versionId] = m.lane;
+        if (silent && (m.lane == "pads" || m.lane == "fx" || m.lane == "textures")) { scanPadPresets(); scanFxSets(); return; }
         if (quiet && (m.lane == "pads" || m.lane == "fx" || m.lane == "textures"))   // bought on the website: listed, not loaded over what is playing
         {
             scanPadPresets();
@@ -15700,6 +15761,11 @@ public:
         lib.save();
 
         storePackIds.insert (m.versionId);
+        if (silent)   // the app checking its own links at start-up: nothing to announce
+        {
+            if (libraryTab) libraryTab->reloadCards();
+            return;
+        }
         if (quiet)
         {
             if (libraryTab) libraryTab->reloadCards();
@@ -15866,6 +15932,7 @@ public:
     juce::int64 catalogueLoadedAt { 0 };
     bool storeRefreshAsked { false };              // the Refresh button: say what came of it
     std::set<juce::String> storeAutoInstallTried;   // packs fetched on their own, once a run each
+    std::set<juce::String> storeRelinkChecked;      // packs on this device whose library links were checked this run
 
     /** While STORE is on screen and the app is in front, the public shelf is
         re-read every 20 seconds, so what changes on the website shows here
@@ -15916,7 +15983,15 @@ public:
         storeShowcase->setAccount (true, -1);   // no credits: items are bought one at a time on the website
         storeClient.fetchLibrary ([safe] (ezamano::Result r, std::vector<ezamano::LibraryItem> items)
         {
-            if (safe == nullptr || ! safe->storeShowcase || ! r.ok) return;
+            if (safe == nullptr || ! safe->storeShowcase) return;
+            if (! r.ok)
+            {
+                if (r.needsSignIn()) safe->storeShowcase->setAccount (false, -1);
+                else if (safe->accountOnPhone || safe->storeRefreshAsked)
+                    safe->showToast ("Couldn't reach amanorsac.studio: " + r.message);
+                if (safe->mySongsPanel) safe->mySongsPanel->refresh();
+                return;
+            }
             std::map<juce::String, ezamano::Holding> held;
             for (const auto& it : items)
             {
@@ -15926,9 +16001,16 @@ public:
             safe->storeShowcase->setHoldings (std::move (held));
             // a pack bought on the website and not on this device yet: fetch it, one at a
             // time (each finished install re-reads the library, which starts the next)
+            // a pack already here: once a run, check its loops are in the library and point at
+            // files this build can read (an iPhone/iPad update moves the app's folder)
+            std::set<juce::String> stale;
+            for (const auto& it : items)
+                if (it.versionKind == "pack" && it.installed && safe->storeRelinkChecked.insert (it.versionId).second
+                     && ! safe->relinkInstalledPack (it.versionId))
+                    stale.insert (it.versionId);
             if (! safe->storeClient.isInstalling() && ! safe->transportRunning.load())
                 for (const auto& it : items)
-                    if (it.versionKind == "pack" && ! it.installed && (it.expiresAt == 0 || it.expiresAt > juce::Time::currentTimeMillis())
+                    if (it.versionKind == "pack" && (! it.installed || stale.count (it.versionId)) && (it.expiresAt == 0 || it.expiresAt > juce::Time::currentTimeMillis())
                          && safe->storeAutoInstallTried.insert (it.versionId).second)
                     {
                         safe->installStoreVersion (it.versionId, true);
@@ -19614,6 +19696,7 @@ class PhoneLibraryPage : public juce::Component, private juce::Timer
 {
 public:
     std::function<void()> onFinished;   // a sound or song went onto a row: back to PERFORM
+    std::function<void()> onCancelled;  // Cancel on the "Tap a sound" line (the slide-in picker closes)
 
     explicit PhoneLibraryPage (SessionComponent& s) : session (s)
     {
@@ -19635,7 +19718,7 @@ public:
 
         cancelButton.setButtonText ("Cancel");
         cancelButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2c48u));
-        cancelButton.onClick = [this] { session.cancelPhonePendingLoad(); refreshArmed(); };
+        cancelButton.onClick = [this] { session.cancelPhonePendingLoad(); refreshArmed(); if (onCancelled) onCancelled(); };
         addChildComponent (cancelButton);
 
         session.onPhoneLibraryUsed = [this]
@@ -19682,6 +19765,7 @@ public:
     }
 
     void showSongs()   { showAccount (false); if (library) library->showSongs(); }
+    void showLoops()   { showAccount (false); if (library) library->showLoops(); }
     void showAccount (bool shouldShow)
     {
         accountShown = shouldShow;
@@ -19760,7 +19844,14 @@ public:
         playbackPage = std::make_unique<ezphone::PhoneView> (session);
         playbackPage->onOpenSongs = [this] { tabTapped (ezphone::PortraitView::tabLibrary); libraryPage->showSongs(); };
         libraryPage = std::make_unique<PhoneLibraryPage> (session);
-        libraryPage->onFinished = [this] { tabTapped (ezphone::PortraitView::tabPerform); flash ("Loaded"); };
+        libraryPage->onFinished = [this]
+        {
+            if (drawerOpen) closeDrawer (true);
+            else tabTapped (ezphone::PortraitView::tabPerform);
+            flash ("Loaded");
+        };
+        libraryPage->onCancelled = [this] { closeDrawer (false); };
+        drawerShade.onTap = [this] { closeDrawer (false); };
         playbackPage->onOpenSettings = [this] { session.showSettingsPanel (0); };
 
         auto* prefs = SessionComponent::getAppSettings();
@@ -19786,7 +19877,7 @@ public:
                     const auto& st = portrait.getState();
                     const int col = c.b - st.page * 4;
                     if (c.a >= 0 && c.a < 8 && col >= 0 && col < 4 && ! st.rows[c.a].loaded[col])
-                        flash ("Slot armed. Tap Library to pick a sound for it.");
+                        openDrawer();   // the + on an empty slot: the Library slides in to pick its sound
                 }
             }
         };
@@ -19798,7 +19889,7 @@ public:
         {
             remoteOn = connected;
             portrait.remoteMode = connected;
-            if (connected) { libraryPage->close(); portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {}); flash ("Connected. This screen now controls the computer."); }
+            if (connected) { closeDrawer (false); libraryPage->close(); portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {}); flash ("Connected. This screen now controls the computer."); }
             else if (message.isNotEmpty()) flash (message);
             resized();
         };
@@ -19812,6 +19903,7 @@ public:
 
     ~PhoneScaler() override
     {
+        if (libraryPage) juce::Desktop::getInstance().getAnimator().cancelAnimation (libraryPage.get(), false);
         libraryPage.reset();   // gives the LIBRARY back to the session first
         session.onUseAsRemote = nullptr;
         session.onToast = nullptr;
@@ -19822,21 +19914,29 @@ public:
 
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0c0d1a)); }
 
-    void resized() override
+    juce::Rectangle<int> usableArea() const
     {
         auto area = getLocalBounds();
        #if JUCE_IOS || JUCE_ANDROID
         if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
             area = d->safeAreaInsets.subtractedFrom (area);
        #endif
+        return area;
+    }
+
+    void resized() override
+    {
+        auto area = usableArea();
         if (area.isEmpty()) return;
 
         const bool upright = area.getHeight() > area.getWidth();
         const bool showPortrait = remoteOn || upright;
+        if (! showPortrait || remoteOn) closeDrawer (true);   // turned on its side: the full screens have their own LIBRARY
         portrait.setVisible (showPortrait);
         session.setVisible (! showPortrait);
         if (showPortrait)
         {
+            if (drawerOpen) layoutDrawer (false);
             if (libraryPage && ! remoteOn && portrait.tab() == ezphone::PortraitView::tabLibrary) libraryPage->open();   // turned back upright on LIBRARY
             portrait.setBounds (area);
             if (session.getWidth() < 400) { session.setTransform ({}); session.setBounds (0, 0, (int) kDesignWidth, (int) kDesignHeight); }   // laid out once, for the day it is shown
@@ -19881,6 +19981,7 @@ private:
     {
         using V = ezphone::PortraitView;
         if (tab == V::tabMore) { showMoreMenu(); return; }
+        closeDrawer (true);
         if (tab != V::tabLibrary || remoteOn) libraryPage->close();
         if (tab == V::tabPerform) { portrait.setTab (tab, nullptr, {}); return; }
         if (remoteOn)
@@ -19892,6 +19993,54 @@ private:
         if (tab == V::tabLibrary)  { libraryPage->open(); portrait.setTab (tab, libraryPage.get(), {}); return; }
         portrait.setTab (tab, nullptr, "The Mixer shows when the phone is on its side.\n\nTurn the phone and the full PerformLive screens appear.");
     }
+
+    //-- the slide-in picker: the + on an empty PERFORM slot -------------------
+    void openDrawer()
+    {
+        if (remoteOn || drawerOpen || ! libraryPage || ! portrait.isVisible()) return;
+        drawerOpen = true;
+        libraryPage->open();
+        libraryPage->showLoops();   // a slot takes a loop: start there (the kinds are one tap away)
+        addAndMakeVisible (drawerShade);
+        addAndMakeVisible (*libraryPage);   // out of the LIBRARY tab: it slides in over PERFORM
+        layoutDrawer (true);
+    }
+
+    void layoutDrawer (bool slideIn)
+    {
+        const auto area = usableArea();
+        drawerShade.setBounds (area);
+        const auto target = area.withTrimmedLeft (juce::jmin (56, area.getWidth() / 7));   // a strip of PERFORM stays in view: tap it to close
+        auto& animator = juce::Desktop::getInstance().getAnimator();
+        animator.cancelAnimation (libraryPage.get(), false);
+        if (slideIn)
+        {
+            libraryPage->setBounds (target.translated (target.getWidth(), 0));
+            animator.animateComponent (libraryPage.get(), target, 1.0f, 220, false, 0.0, 0.0);
+        }
+        else libraryPage->setBounds (target);
+        libraryPage->toFront (false);
+        note.toFront (false);
+    }
+
+    /** keepArmed: a sound went in, or another screen took over; false also forgets the armed slot. */
+    void closeDrawer (bool keepArmed)
+    {
+        if (! drawerOpen) return;
+        drawerOpen = false;
+        juce::Desktop::getInstance().getAnimator().cancelAnimation (libraryPage.get(), false);
+        drawerShade.setVisible (false);
+        libraryPage->close();
+        libraryPage->setVisible (false);
+        if (! keepArmed) session.cancelPhonePendingLoad();
+    }
+
+    struct Shade : public juce::Component
+    {
+        std::function<void()> onTap;
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colours::black.withAlpha (0.5f)); }
+        void mouseUp (const juce::MouseEvent&) override { if (onTap) onTap(); }
+    };
 
     void showMoreMenu()
     {
@@ -19952,6 +20101,8 @@ private:
     ezphone::PortraitView portrait;
     std::unique_ptr<ezphone::PhoneView> playbackPage;
     std::unique_ptr<PhoneLibraryPage> libraryPage;   // the upright LIBRARY and ACCOUNT
+    Shade drawerShade;                               // behind the slide-in picker
+    bool drawerOpen { false };
     juce::Label note;
     int noteTicks { 0 };
     ezphone::RemoteClient remote;
