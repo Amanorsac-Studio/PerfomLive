@@ -46,8 +46,14 @@
  #include <wincrypt.h>
  #pragma comment (lib, "crypt32.lib")
 #elif JUCE_MAC || JUCE_IOS
+ // Apple's MacTypes.h has its own Point and Component, which clash with JUCE's
+ // once JuceHeader.h has opened the juce namespace. JUCE renames them the same way.
+ #define Point CarbonDummyPointName
+ #define Component CarbonDummyCompName
  #include <CoreFoundation/CoreFoundation.h>
  #include <Security/Security.h>
+ #undef Point
+ #undef Component
 #endif
 
 namespace ezvault
