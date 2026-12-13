@@ -32,7 +32,7 @@ inline constexpr const char* kLabel = "PERFORMLIVE BETA (Testing)";
 /** The public release, in the "Mmm dd yyyy" format parseCompileDate() reads.
     package_release.ps1 and the CI workflow read this line for the installer's
     "use it until" text, so keep it on one line in exactly this form. */
-inline constexpr const char* kReleaseDate = "Nov  7 2026";   // __DATE__ form: the day is padded to two characters
+inline constexpr const char* kReleaseDate = "Dec 13 2026";   // __DATE__ form: the day is padded to two characters
 
 /** How long the beta stays usable, counted from the release date. */
 inline constexpr int kLifetimeDays = 30;
@@ -154,9 +154,9 @@ inline bool runSelfTest()
 
     const auto liveEnd = expiry();
     check (liveEnd.toMilliseconds() != 0,                         "the release date parses");
-    check (ymd (releaseDate(), 2026, 10, 7),                      "the release date is 7 November 2026");
-    check (ymd (liveEnd, 2026, 11, 7),                            "the beta ends at the start of 7 December 2026");
-    check (ymd (lastDay (liveEnd), 2026, 11, 6),                  "6 December 2026 is the last day it can be used");
+    check (ymd (releaseDate(), 2026, 11, 13),                     "the release date is 13 December 2026");
+    check (ymd (liveEnd, 2027, 0, 12),                            "the beta ends at the start of 12 January 2027");
+    check (ymd (lastDay (liveEnd), 2027, 0, 11),                  "11 January 2027 is the last day it can be used");
     check (! hasEnded (releaseDate(), liveEnd),                   "usable on the release date");
 
     return ok;

@@ -4,7 +4,7 @@ A stage instrument for running stems, loops, pads and a click live, by
 [Amanorsac Studio](https://amanorsac.studio).
 
 This repository builds **PERFORMLIVE BETA (Testing)** for Mac and iPad. The
-beta was released on 7 November 2026 and can be used until 6 December 2026.
+beta was released on 13 December 2026 and can be used until 11 January 2027.
 It opens empty: no sounds are included. It goes online only when you use the WEB tab's browser, or open a link on the STORE page.
 
 ## Builds
