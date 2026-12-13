@@ -4140,6 +4140,35 @@ public:
 
         auto area = bounds.reduced (8, 2);
 
+        if (getWidth() < 520)
+        {
+            // A phone held upright (MySamplesTab::setCompact): name on top,
+            // tempo, key, kind and length under it, play on the right.
+            auto play = area.removeFromRight (44);
+            g.setColour (juce::Colour (auditioning ? 0xff2ee86au : 0xffa3a6ccu));
+            g.setFont (juce::Font (juce::FontOptions (16.0f)));
+            g.drawText (juce::String (juce::CharPointer_UTF8 (auditioning ? "\xe2\x96\xa0" : "\xe2\x96\xb6")), play, juce::Justification::centred, false);
+            area.removeFromRight (6);
+            drawWaveform (g, area.removeFromRight (64).reduced (0, 10).toFloat());
+            area.removeFromRight (10);
+            area = area.reduced (4, 6);
+            juce::String label = name;
+            if (favorite) label = juce::String (juce::CharPointer_UTF8 ("\xe2\x98\x85 ")) + label;
+            g.setColour (juce::Colour (0xfff2f0ffu));
+            g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+            g.drawText (label, area.removeFromTop (area.getHeight() / 2), juce::Justification::centredLeft, true);
+            juce::StringArray bits;
+            if (bpm > 0.0) bits.add (juce::String (bpm, 0) + " BPM");
+            if (key.isNotEmpty()) bits.add (key);
+            if (category.isNotEmpty()) bits.add (category);
+            if (durationSeconds > 0.0) bits.add (formatDuration (durationSeconds));
+            g.setColour (juce::Colour (0xffa3a6ccu));
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText (bits.joinIntoString (juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  "))), area, juce::Justification::centredLeft, true);
+            paintSelection (g);
+            return;
+        }
+
         auto playArea = area.removeFromRight (44);
         g.setColour (juce::Colour (auditioning ? 0xff2ee86au : 0xffa3a6ccu));   // kPlay / kTextDim
         g.setFont (juce::Font (juce::FontOptions (14.0f)));
@@ -4796,6 +4825,13 @@ public:
         viewport.setScrollBarsShown (true, false);
         addChildComponent (viewport);
 
+        // A phone held upright (setCompact): the category chips slide sideways
+        // in a strip of their own instead of being cut off.
+        filterViewport.setViewedComponent (&filterStrip, false);
+        filterViewport.setScrollBarsShown (false, false, false, true);
+        filterViewport.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::all);
+        addChildComponent (filterViewport);
+
         // roadmap "tap-to-audition, one at a time": reflect REAL preview
         // state on every card, same "poll real state, never fake it"
         // convention as ClipEditorContent's own preview-button timer.
@@ -4808,6 +4844,7 @@ public:
 
     void resized() override
     {
+        if (compact) { resizedCompact(); return; }
         auto area = getLocalBounds();
 
         // touch pass (§7): every toolbar control gets a real 44px interior
@@ -4902,6 +4939,87 @@ public:
     }
 
 private:
+    /** setCompact's layout: a phone held upright, about 390 points wide. */
+    void resizedCompact()
+    {
+        auto area = getLocalBounds();
+        titleLabel.setVisible (false);
+
+        // 1: search, with + FOLDER and + IMPORT beside it
+        auto row = area.removeFromTop (52).reduced (10, 4);
+        importButton.setBounds (row.removeFromRight (84));
+        row.removeFromRight (6);
+        newFolderButton.setBounds (row.removeFromRight (84));
+        row.removeFromRight (6);
+        searchBox.setBounds (row);
+
+        // 2: the categories, sliding sideways, then grid / list
+        row = area.removeFromTop (44).reduced (10, 2);
+        listViewButton.setBounds (row.removeFromRight (40));
+        row.removeFromRight (4);
+        gridViewButton.setBounds (row.removeFromRight (40));
+        row.removeFromRight (8);
+        filterViewport.setBounds (row);
+        {
+            int x = 0;
+            for (auto* b : filterButtons)
+            {
+                const auto f = b->getLookAndFeel().getTextButtonFont (*b, 40);
+                const int w = juce::GlyphArrangement::getStringWidthInt (f, b->getButtonText()) + 22;
+                b->setBounds (x, 0, w, row.getHeight());
+                x += w + 4;
+            }
+            filterStrip.setSize (juce::jmax (row.getWidth(), x - 4), row.getHeight());
+        }
+
+        // 3: In time, tempo, key and sort share one line
+        row = area.removeFromTop (44).reduced (10, 2);
+        {
+            const int gap = 6;
+            const int inTimeW = 70;
+            const int rest = juce::jmax (0, row.getWidth() - inTimeW - 3 * gap);
+            inTimeButton.setBounds (row.removeFromLeft (inTimeW));
+            row.removeFromLeft (gap);
+            tempoBox.setBounds (row.removeFromLeft (rest * 36 / 100));
+            row.removeFromLeft (gap);
+            keyBox.setBounds (row.removeFromLeft (rest * 28 / 100));
+            row.removeFromLeft (gap);
+            sortBox.setBounds (row);
+        }
+
+        if (selectMode || openFolderId.isNotEmpty())
+        {
+            auto bar = area.removeFromTop (44).reduced (10, 4);
+            if (selectMode)
+            {
+                selectionDoneButton.setBounds (bar.removeFromRight (64));
+                bar.removeFromRight (4);
+                selectionMoveButton.setBounds (bar.removeFromRight (122));
+                bar.removeFromRight (4);
+                selectionNewFolderButton.setBounds (bar.removeFromRight (100));
+                bar.removeFromRight (6);
+            }
+            else
+            {
+                backButton.setBounds (bar.removeFromLeft (96));
+                bar.removeFromLeft (8);
+                folderOptionsButton.setBounds (bar.removeFromRight (126));
+                bar.removeFromRight (8);
+            }
+            barLabel.setBounds (bar);
+        }
+
+        browseArea = area.reduced (10, 6);
+        viewport.setBounds (browseArea);
+        if (songsPanel != nullptr) songsPanel->setBounds (browseArea);
+
+        auto emptyArea = browseArea.withSizeKeepingCentre (juce::jmin (320, browseArea.getWidth()), 100);
+        emptyStateLabel.setBounds (emptyArea.removeFromTop (40));
+        emptyImportButton.setBounds (emptyArea.withSizeKeepingCentre (160, 44));
+
+        layoutGrid();
+    }
+
     void timerCallback() override
     {
         const bool anyPlaying = isPreviewActive && isPreviewActive();
@@ -4932,17 +5050,17 @@ private:
 
         if (listViewActive)
         {
-            constexpr int rowHeight = 44;
+            const int rowHeight = compact ? 58 : 44;   // a phone's list row has two lines (LibrarySampleCard::paintListRow)
             for (int i = 0; i < count; ++i)
                 tiles[(size_t) i]->setBounds (0, i * rowHeight, availableWidth, rowHeight);
             gridHolder.setSize (availableWidth, juce::jmax (viewport.getHeight(), count * rowHeight));
             return;
         }
 
-        const int columns   = juce::jmax (1, availableWidth / 200);
-        const int cardWidth = juce::jmin (200, availableWidth / columns);
-        constexpr int cardHeight = 140;
         constexpr int gap        = 12;
+        const int columns   = compact ? 2 : juce::jmax (1, availableWidth / 200);   // a phone: two cards to a line
+        const int cardWidth = compact ? (availableWidth - gap) / 2 : juce::jmin (200, availableWidth / columns);
+        constexpr int cardHeight = 140;
 
         for (int i = 0; i < count; ++i)
         {
@@ -6104,6 +6222,9 @@ private:
     juce::Rectangle<int> browseArea;
     juce::Component* songsPanel { nullptr };               // the SONGS category's panel, owned by the host
     std::function<void (const juce::String&)> onSongsSearch;
+    bool compact { false };                                // setCompact: a phone held upright
+    juce::Viewport filterViewport;                          // the categories, sliding sideways, when compact
+    juce::Component filterStrip;
 public:
     /** The host hands over its songs panel; it becomes a child shown for SONGS. */
     void attachSongsPanel (juce::Component& panel, std::function<void (const juce::String&)> searchFn)
@@ -6114,6 +6235,23 @@ public:
         resized();
     }
     void reloadCards() { refreshCards(); }   // the library changed underneath (a store pack arrived or left)
+
+    /** Owner (Dec 2026): "I don't want to turn my phone to have access to the
+        library". On a phone held upright the same LIBRARY is laid out for a
+        narrow screen: search and import on top, the categories in a strip
+        that slides sideways, the tempo, key and sort filters under them, and
+        two cards to a line (or two-line rows in the list). Every feature of
+        the big-screen LIBRARY stays. */
+    void setCompact (bool shouldBeCompact)
+    {
+        if (compact == shouldBeCompact) return;
+        compact = shouldBeCompact;
+        juce::Component& filterParent = compact ? static_cast<juce::Component&> (filterStrip) : *this;
+        for (auto* b : filterButtons) filterParent.addAndMakeVisible (b);
+        filterViewport.setVisible (compact);
+        resized();
+    }
+    bool isCompact() const { return compact; }
     void showLoops() { categoryFilter = CategoryFilter::loops; for (auto* b : filterButtons) b->setToggleState (b->getButtonText() == "LOOPS", juce::dontSendNotification); refreshCards(); }
     void showSongs() { categoryFilter = CategoryFilter::songs; for (auto* b : filterButtons) b->setToggleState (b->getButtonText() == "SONGS", juce::dontSendNotification); refreshCards(); }
 private:
@@ -8697,7 +8835,11 @@ public:
         songsBrowser->onPlay = [this] (const ezsongs::Song& s) { playSongPreview (s); };
         songsBrowser->onStop = [this] { stopLibraryPreview(); previewSongFolder = juce::File(); };
         songsBrowser->isPlaying = [this] (const ezsongs::Song& s) { return isLibraryPreviewActive() && previewSongFolder == s.folder; };
-        songsBrowser->onLoad = [this] (const ezsongs::Song& s) { if (s.source == "store") openInstalledSong (s.versionId); else loadSongIntoRow (s); };
+        songsBrowser->onLoad = [this] (const ezsongs::Song& s)
+        {
+            if (s.source == "store") openInstalledSong (s.versionId); else loadSongIntoRow (s);
+            if (libraryOnPhone && onPhoneLibraryUsed) onPhoneLibraryUsed();
+        };
         songsBrowser->rowOf = [this] (const ezsongs::Song& s) { return s.source == "store" ? rowOfStoreVersion (s.versionId) : rowOfSongFolder (s.folder); };
         songsBrowser->rowLabel = [this] (int d) { return deckLabel (d); };
         songsBrowser->onRemove = [this] (const ezsongs::Song& s) { const int d = s.source == "store" ? rowOfStoreVersion (s.versionId) : rowOfSongFolder (s.folder); if (d >= 0) removeSongFromRow (d); };
@@ -8734,6 +8876,7 @@ public:
                 pendingLoadDeck = -1;
                 pendingLoadLayer = -1;
                 loadAssetIntoDeckSlot (d, l, assetId);
+                if (libraryOnPhone && onPhoneLibraryUsed) onPhoneLibraryUsed();
                 return true;
             }
             // SPEC_PERFORM_V2 GROUP H2: same pending-load mechanism, for a
@@ -8745,6 +8888,7 @@ public:
                 const int idx = pendingLoadVoiceIndex;
                 pendingLoadVoiceIndex = -1;
                 loadAssetIntoVoiceSlot (isPad, idx, assetId);
+                if (libraryOnPhone && onPhoneLibraryUsed) onPhoneLibraryUsed();
                 return true;
             }
             return false;
@@ -10007,30 +10151,53 @@ public:
     std::function<void (const juce::String&)> onToast;   // the phone shell shows toasts while this screen is hidden
     std::function<void()> onUseAsRemote;                  // set by the phone / iPad shell
 
-    /** Where the phone shell sends a player who asked, upright, for something
-        only the full screens have (PhoneScaler::goSideways). Opens it before
-        the screen turns, so it is there when the turn finishes. */
-    enum class PhoneDestination { library, mixer, account };
-    void phoneOpen (PhoneDestination d)
+    //-- a phone held upright: the LIBRARY and ACCOUNT on the upright screen ----
+    // Owner (Dec 2026): "I don't want to turn my phone to have access to the
+    // library". PhoneLibraryPage borrows the real LIBRARY (MySamplesTab, laid
+    // out compact) and the account's store library (MySongsPanel) while its
+    // tab is showing, and gives them back when the phone turns or another tab
+    // is picked, so both screens always show the same library.
+    std::function<void()> onPhoneLibraryUsed;   // a tap put a sound or a song on a row
+    std::function<void()> onPhoneShowLoops;     // a store pack just landed in LOOPS
+
+    MySamplesTab& lendLibraryToPhone()
     {
-        if (d == PhoneDestination::account)
-        {
-            activeNavIndex = 4;
-            refreshActiveView();
-            showStorePage (ezamano::storeBrowsingAllowed() ? storePage : StorePage::mySongs);
-            refreshStore (false);   // also fetches again any bought pack this build no longer accepts
-        }
-        else
-        {
-            activeNavIndex  = 0;   // PERFORM above the dock, as on a computer
-            libraryDockOpen = (d == PhoneDestination::library);
-            mixerDockOpen   = (d == PhoneDestination::mixer);
-            closeEditorDock();
-            refreshActiveView();
-        }
-        resized();
-        repaint();
+        libraryOnPhone = true;
+        libraryTab->setCompact (true);
+        return *libraryTab;
     }
+    void takeLibraryBack()
+    {
+        if (! libraryOnPhone) return;
+        libraryOnPhone = false;
+        libraryTab->setCompact (false);
+        libraryView.addAndMakeVisible (*libraryTab);
+        resized();
+    }
+    ezamano::MySongsPanel& lendAccountToPhone()
+    {
+        accountOnPhone = true;
+        mySongsPanel->setVisible (true);
+        refreshStore (false);   // also fetches again any bought pack this build no longer accepts
+        if (storeClient.isSignedIn()) mySongsPanel->refresh();
+        return *mySongsPanel;
+    }
+    void takeAccountBack()
+    {
+        if (! accountOnPhone) return;
+        accountOnPhone = false;
+        storeView.addChildComponent (*mySongsPanel);
+        mySongsPanel->setVisible (storePage == StorePage::mySongs);
+        resized();
+    }
+    /** The slot an upright tap armed, as words ("Row 2, slot 3"), or empty. */
+    juce::String phonePendingLoad() const
+    {
+        if (pendingLoadDeck >= 0) return deckLabel (pendingLoadDeck) + ", slot " + juce::String (pendingLoadLayer + 1);
+        if (pendingLoadVoiceIndex >= 0) return juce::String (pendingLoadIsPad ? "Pad " : "FX ") + juce::String (pendingLoadVoiceIndex + 1);
+        return {};
+    }
+    void cancelPhonePendingLoad() { pendingLoadDeck = pendingLoadLayer = pendingLoadVoiceIndex = -1; }
 
     /** PERFORM as the upright screen draws it. */
     ezphone::PerformState phoneState() const
@@ -15540,6 +15707,7 @@ public:
             return;
         }
         if (libraryTab) libraryTab->showLoops();
+        if (libraryOnPhone && onPhoneShowLoops) onPhoneShowLoops();
         activeNavIndex = 0; libraryDockOpen = true; mixerDockOpen = false; closeEditorDock();   // PERFORM with the LIBRARY dock open on LOOPS
         refreshActiveView(); resized(); repaint();
         showToast (m.title + ": " + juce::String ((int) keep.size()) + (keep.size() == 1 ? " loop" : " loops") + " in LOOPS"
@@ -17286,11 +17454,11 @@ public:
             libraryDockHeader.setBounds (headerStrip);
             libraryCloseButton.setBounds (headerStrip.removeFromRight (40).reduced (4));
             libraryMaximizeButton.setBounds (headerStrip.removeFromRight (92).reduced (4));
-            libraryTab->setBounds (dockLocal);   // (the songs list is the tab's own child: the tab places it under its toolbar)
+            if (! libraryOnPhone) libraryTab->setBounds (dockLocal);   // (the songs list is the tab's own child: the tab places it under its toolbar)
         }
         creatorsTab->setBounds (storeView.getLocalBounds());
         if (storeShowcase) storeShowcase->setBounds (storeView.getLocalBounds());
-        if (mySongsPanel) mySongsPanel->setBounds (storeView.getLocalBounds());
+        if (mySongsPanel && ! accountOnPhone) mySongsPanel->setBounds (storeView.getLocalBounds());
         {
             auto top = storeView.getLocalBounds().removeFromTop (44);
             storeBackButton.setBounds (top.removeFromRight (140).reduced (8, 6));
@@ -17677,7 +17845,7 @@ private:
         storePage = p;
         if (storeShowcase) storeShowcase->setVisible (p == StorePage::showcase);
         if (creatorsTab) creatorsTab->setVisible (p == StorePage::creators);
-        if (mySongsPanel) mySongsPanel->setVisible (p == StorePage::mySongs);
+        if (mySongsPanel) mySongsPanel->setVisible (accountOnPhone || p == StorePage::mySongs);   // on the upright phone it stays shown
         storeBackButton.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xb9 Store")));
         storeBackButton.setVisible (p != StorePage::showcase && ezamano::storeBrowsingAllowed());
         storeBackButton.toFront (false);
@@ -17709,6 +17877,8 @@ private:
     static constexpr int kMenuIdUseAsRemote = 9;   // the phone / iPad: control a computer
     static constexpr int kMenuIdRecentBase = 100;   // + index into recentProjectPaths()
     std::unique_ptr<MySamplesTab> libraryTab;   // UI_SPEC_LIBRARY.md -- the real LIBRARY view
+    bool libraryOnPhone { false };              // lent to the upright phone screen (lendLibraryToPhone)
+    bool accountOnPhone { false };              // mySongsPanel lent the same way (lendAccountToPhone)
     std::unique_ptr<ezsongs::SongsBrowser> songsBrowser;   // the dock's Songs page -- SongsBrowser.h
     std::unique_ptr<ezphone::PhoneView> phoneView;         // the whole window on a phone -- PhoneView.h
     juce::TextButton phoneSongsClose;
@@ -19427,6 +19597,151 @@ private:
     Upright, a phone gets the one-column PERFORM screen (PhonePerform.h), and
     the same screen is what a phone or iPad shows while it is a remote for a
     computer (PhoneRemote.h). */
+//==============================================================================
+/** The LIBRARY tab of a phone held upright. Owner (Dec 2026): "I don't want to
+    turn my phone to have access to the library ... redesign the library
+    logically to be consistent with app and functional".
+
+    Two pages under one switch, named as the app's own nav names them:
+    LIBRARY is the same MySamplesTab the big screens show (search, categories
+    with SONGS / LOOPS / PACKS, tempo and key filters, folders, import, tap to
+    hear, hold for the menu), laid out for a narrow screen; ACCOUNT is the
+    account's own store library (sign in, Install / Open, packs fetched again
+    when needed). Bought loop packs land in LIBRARY under LOOPS, the same as
+    on a computer. When a slot on PERFORM is armed, a line on top says which,
+    and the next sound tapped goes into it. */
+class PhoneLibraryPage : public juce::Component, private juce::Timer
+{
+public:
+    std::function<void()> onFinished;   // a sound or song went onto a row: back to PERFORM
+
+    explicit PhoneLibraryPage (SessionComponent& s) : session (s)
+    {
+        libraryButton.setButtonText ("LIBRARY");
+        accountButton.setButtonText ("ACCOUNT");
+        for (auto* b : { &libraryButton, &accountButton })
+        {
+            b->setClickingTogglesState (true);
+            b->setRadioGroupId (3101);
+            b->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff151527u));   // kCard, as the LIBRARY's own chips
+            b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7c5cffu));   // kIndigo
+            b->setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffa3a6ccu));
+            b->setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
+            addAndMakeVisible (b);
+        }
+        libraryButton.setToggleState (true, juce::dontSendNotification);
+        libraryButton.onClick = [this] { showAccount (false); };
+        accountButton.onClick = [this] { showAccount (true); };
+
+        cancelButton.setButtonText ("Cancel");
+        cancelButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2c48u));
+        cancelButton.onClick = [this] { session.cancelPhonePendingLoad(); refreshArmed(); };
+        addChildComponent (cancelButton);
+
+        session.onPhoneLibraryUsed = [this]
+        {
+            juce::Component::SafePointer<PhoneLibraryPage> safe (this);
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr && safe->onFinished) safe->onFinished(); });
+        };
+        session.onPhoneShowLoops = [this] { showAccount (false); };
+    }
+
+    ~PhoneLibraryPage() override
+    {
+        close();
+        session.onPhoneLibraryUsed = nullptr;
+        session.onPhoneShowLoops = nullptr;
+    }
+
+    /** The tab is showing: borrow the LIBRARY and ACCOUNT from the session. */
+    void open()
+    {
+        if (! lent)
+        {
+            lent = true;
+            library = &session.lendLibraryToPhone();
+            account = &session.lendAccountToPhone();
+            addAndMakeVisible (*library);
+            addChildComponent (*account);
+        }
+        showAccount (accountShown);
+        refreshArmed();
+        startTimerHz (4);
+    }
+
+    /** The tab is gone or the phone turned: give them back. */
+    void close()
+    {
+        stopTimer();
+        if (! lent) return;
+        lent = false;
+        library = nullptr;
+        account = nullptr;
+        session.takeLibraryBack();
+        session.takeAccountBack();
+    }
+
+    void showSongs()   { showAccount (false); if (library) library->showSongs(); }
+    void showAccount (bool shouldShow)
+    {
+        accountShown = shouldShow;
+        libraryButton.setToggleState (! shouldShow, juce::dontSendNotification);
+        accountButton.setToggleState (shouldShow, juce::dontSendNotification);
+        if (library) library->setVisible (! shouldShow);
+        if (account) account->setVisible (shouldShow);
+        resized();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff0c0d1a));   // PortraitView::bg
+        if (armedText.isNotEmpty() && ! armedArea.isEmpty())
+        {
+            g.setColour (juce::Colour (0xff7c5cffu).withAlpha (0.18f));
+            g.fillRoundedRectangle (armedArea.toFloat(), 8.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::Font (juce::FontOptions (13.5f)));
+            auto t = armedArea.reduced (12, 0);
+            t.removeFromRight (cancelButton.getWidth() + 8);
+            g.drawFittedText ("Tap a sound to put it in " + armedText, t, juce::Justification::centredLeft, 2);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto top = r.removeFromTop (48).reduced (10, 6);
+        libraryButton.setBounds (top.removeFromLeft (top.getWidth() / 2).withTrimmedRight (3));
+        accountButton.setBounds (top.withTrimmedLeft (3));
+        armedArea = {};
+        cancelButton.setVisible (armedText.isNotEmpty() && ! accountShown);
+        if (cancelButton.isVisible())
+        {
+            armedArea = r.removeFromTop (46).reduced (10, 4);
+            cancelButton.setBounds (armedArea.withTrimmedLeft (armedArea.getWidth() - 84).reduced (6));
+        }
+        if (library) library->setBounds (r);
+        if (account) account->setBounds (r);
+        repaint();
+    }
+
+private:
+    void timerCallback() override { refreshArmed(); }
+    void refreshArmed()
+    {
+        const auto now = session.phonePendingLoad();
+        if (now != armedText) { armedText = now; resized(); }
+    }
+
+    SessionComponent& session;
+    juce::TextButton libraryButton, accountButton, cancelButton;
+    MySamplesTab* library { nullptr };
+    ezamano::MySongsPanel* account { nullptr };
+    bool lent { false }, accountShown { false };
+    juce::String armedText;
+    juce::Rectangle<int> armedArea;
+};
+
 class PhoneScaler : public juce::Component, private juce::Timer
 {
 public:
@@ -19443,7 +19758,9 @@ public:
         note.setInterceptsMouseClicks (false, false);
 
         playbackPage = std::make_unique<ezphone::PhoneView> (session);
-        playbackPage->onOpenSongs = [this] { goSideways (SessionComponent::PhoneDestination::library); };
+        playbackPage->onOpenSongs = [this] { tabTapped (ezphone::PortraitView::tabLibrary); libraryPage->showSongs(); };
+        libraryPage = std::make_unique<PhoneLibraryPage> (session);
+        libraryPage->onFinished = [this] { tabTapped (ezphone::PortraitView::tabPerform); flash ("Loaded"); };
         playbackPage->onOpenSettings = [this] { session.showSettingsPanel (0); };
 
         auto* prefs = SessionComponent::getAppSettings();
@@ -19481,19 +19798,12 @@ public:
         {
             remoteOn = connected;
             portrait.remoteMode = connected;
-            if (connected) { portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {}); flash ("Connected. This screen now controls the computer."); }
+            if (connected) { libraryPage->close(); portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {}); flash ("Connected. This screen now controls the computer."); }
             else if (message.isNotEmpty()) flash (message);
             resized();
         };
         session.onUseAsRemote = [this] { if (remoteOn) stopRemote(); else showRemoteConnect(); };
         session.onToast = [this] (const juce::String& t) { if (portrait.isVisible()) flash (t); };
-
-        // Back to the upright PERFORM screen after the Library, Mixer or Account
-        // turned the screen on its side (goSideways).
-        addChildComponent (uprightButton);
-        uprightButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xe02a2c48));
-        uprightButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-        uprightButton.onClick = [this] { backUpright(); };
 
         if (ezphone::forceUpright()) setSize (393, 852);   // an iPhone held upright, in points
         else setSize (844, 390);                           // and on its side
@@ -19502,6 +19812,7 @@ public:
 
     ~PhoneScaler() override
     {
+        libraryPage.reset();   // gives the LIBRARY back to the session first
         session.onUseAsRemote = nullptr;
         session.onToast = nullptr;
         remote.onState = nullptr;
@@ -19524,9 +19835,9 @@ public:
         const bool showPortrait = remoteOn || upright;
         portrait.setVisible (showPortrait);
         session.setVisible (! showPortrait);
-        uprightButton.setVisible (sideways && ! showPortrait);
         if (showPortrait)
         {
+            if (libraryPage && ! remoteOn && portrait.tab() == ezphone::PortraitView::tabLibrary) libraryPage->open();   // turned back upright on LIBRARY
             portrait.setBounds (area);
             if (session.getWidth() < 400) { session.setTransform ({}); session.setBounds (0, 0, (int) kDesignWidth, (int) kDesignHeight); }   // laid out once, for the day it is shown
             note.setBounds (area.withTrimmedBottom (66).removeFromBottom (40).reduced (14, 0));
@@ -19534,6 +19845,7 @@ public:
             return;
         }
         note.setVisible (false);
+        if (libraryPage) libraryPage->close();   // the full screens have their own LIBRARY
         if (! ezphone::isPhone())   // a tablet: the desktop screens as they are
         {
             session.setTransform ({});
@@ -19543,11 +19855,6 @@ public:
         const double scale = juce::jmin (1.0, area.getHeight() / kDesignHeight, area.getWidth() / kDesignWidth);
         session.setTransform (juce::AffineTransform::scale ((float) scale).translated ((float) area.getX(), (float) area.getY()));
         session.setBounds (0, 0, juce::roundToInt (area.getWidth() / scale), juce::roundToInt (area.getHeight() / scale));
-        if (uprightButton.isVisible())
-        {
-            uprightButton.setBounds (area.getRight() - 128, area.getBottom() - 38, 120, 30);
-            uprightButton.toFront (false);
-        }
     }
 
     SessionComponent& getSession() { return session; }
@@ -19574,6 +19881,7 @@ private:
     {
         using V = ezphone::PortraitView;
         if (tab == V::tabMore) { showMoreMenu(); return; }
+        if (tab != V::tabLibrary || remoteOn) libraryPage->close();
         if (tab == V::tabPerform) { portrait.setTab (tab, nullptr, {}); return; }
         if (remoteOn)
         {
@@ -19581,33 +19889,8 @@ private:
             return;
         }
         if (tab == V::tabPlayback) { portrait.setTab (tab, playbackPage.get(), {}); return; }
-        // Shown only if the screen cannot turn by itself.
-        portrait.setTab (tab, nullptr, juce::String (tab == V::tabLibrary ? "The Library" : "The Mixer")
-                                           + " opens on its side.\n\nIf the screen stays upright, turn the phone and the full PerformLive screens appear.");
-        goSideways (tab == V::tabLibrary ? SessionComponent::PhoneDestination::library
-                                         : SessionComponent::PhoneDestination::mixer);
-    }
-
-    /** Upright, the Library, the Mixer and the account's store library live on
-        the full screens. Owner (Dec 2026): with the phone's rotation lock on,
-        turning the phone did nothing, so the store loops could not be reached.
-        The app now turns the screen itself, the way the landscape-only builds
-        did, and "Upright view" turns it back. */
-    void goSideways (SessionComponent::PhoneDestination d)
-    {
-        if (remoteOn) return;
-        sideways = true;
-        session.phoneOpen (d);
-        juce::Desktop::getInstance().setOrientationsEnabled (juce::Desktop::rotatedClockwise | juce::Desktop::rotatedAntiClockwise);
-        resized();
-    }
-
-    void backUpright()
-    {
-        sideways = false;
-        juce::Desktop::getInstance().setOrientationsEnabled (juce::Desktop::allOrientations);
-        portrait.setTab (ezphone::PortraitView::tabPerform, nullptr, {});
-        resized();
+        if (tab == V::tabLibrary)  { libraryPage->open(); portrait.setTab (tab, libraryPage.get(), {}); return; }
+        portrait.setTab (tab, nullptr, "The Mixer shows when the phone is on its side.\n\nTurn the phone and the full PerformLive screens appear.");
     }
 
     void showMoreMenu()
@@ -19616,11 +19899,7 @@ private:
         portrait.addLayoutItems (m);
         m.addSeparator();
         if (remoteOn) m.addItem ("Stop being a remote", [this] { stopRemote(); });
-        else
-        {
-            m.addItem ("Your store library", [this] { goSideways (SessionComponent::PhoneDestination::account); });
-            m.addItem ("Use as a remote for a computer...", [this] { showRemoteConnect(); });
-        }
+        else          m.addItem ("Use as a remote for a computer...", [this] { showRemoteConnect(); });
         if (! remoteOn) m.addItem ("Settings", [this] { session.showSettingsPanel (0); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (portrait).withParentComponent (this));
     }
@@ -19672,10 +19951,9 @@ private:
     SessionComponent session;
     ezphone::PortraitView portrait;
     std::unique_ptr<ezphone::PhoneView> playbackPage;
+    std::unique_ptr<PhoneLibraryPage> libraryPage;   // the upright LIBRARY and ACCOUNT
     juce::Label note;
     int noteTicks { 0 };
-    juce::TextButton uprightButton { "Upright view" };
-    bool sideways { false };   // goSideways turned the screen; backUpright turns it back
     ezphone::RemoteClient remote;
     bool remoteOn { false };
     juce::NetworkServiceDiscovery::AvailableServiceList computers { ezphone::kRemoteServiceId, ezphone::kRemoteDiscoveryPort };

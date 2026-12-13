@@ -264,8 +264,10 @@ public:
             storeLink.setBounds (row.reduced (0, 5));
             statusArea = r.removeFromTop (status.isNotEmpty() ? 34 : 0);
             viewport.setBounds (r);
-            list.setSize (viewport.getMaximumVisibleWidth(), juce::jmax (1, (int) rows.size() * 72));
-            for (size_t i = 0; i < rows.size(); ++i) rows[i]->setBounds (0, (int) i * 72, list.getWidth(), 68);
+            // A phone held upright: each row puts its buttons under the title (Row::narrow).
+            const int rowH = viewport.getMaximumVisibleWidth() < Row::kNarrowWidth ? 108 : 68;
+            list.setSize (viewport.getMaximumVisibleWidth(), juce::jmax (1, (int) rows.size() * (rowH + 4)));
+            for (size_t i = 0; i < rows.size(); ++i) rows[i]->setBounds (0, (int) i * (rowH + 4), list.getWidth(), rowH);
         }
     }
 
@@ -295,7 +297,8 @@ private:
             g.setColour (card); g.fillRoundedRectangle (r, 10.0f);
             g.setColour (border); g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
             auto t = getLocalBounds().reduced (16, 10);
-            t.removeFromRight (item.installed ? 236 : 116);
+            if (narrow()) t = t.removeFromTop (44);
+            else t.removeFromRight (item.installed ? 236 : 116);
             g.setColour (bright);
             g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
             const auto title = item.label.isEmpty() || item.label == "Original" ? item.title : item.title + " (" + item.label + ")";
@@ -307,9 +310,11 @@ private:
             if (item.versionKind == "pack") badge = "Loop pack" + (badge.isEmpty() ? juce::String() : "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + "   " + badge);
             g.drawText (item.creatorName + (badge.isEmpty() ? juce::String() : "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + "   " + badge), t, juce::Justification::centredLeft, true);
         }
+        static constexpr int kNarrowWidth = 460;
+        bool narrow() const { return getWidth() < kNarrowWidth; }
         void resized() override
         {
-            auto r = getLocalBounds().reduced (12, 18);
+            auto r = narrow() ? getLocalBounds().reduced (12, 10).removeFromBottom (40) : getLocalBounds().reduced (12, 18);
             action.setBounds (r.removeFromRight (96));
             if (item.installed) { r.removeFromRight (8); again.setBounds (r.removeFromRight (120)); }
         }
