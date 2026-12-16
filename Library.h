@@ -48,6 +48,28 @@ inline bool isRemotePath (const juce::String& path)
             || p.startsWithIgnoreCase ("ftp:")  || p.startsWithIgnoreCase ("file:");
 }
 
+/** iPhone and iPad: every app update moves the app's own folder (a new id in
+    /var/mobile/Containers/Data/Application/<id>/), so a full path saved by an
+    earlier build points nowhere and the sound "shows but doesn't play". This
+    maps such a path onto this build's folder. Elsewhere, and for a path that
+    still exists, it returns the path unchanged. */
+inline juce::File relocatedIfAppMoved (const juce::File& f)
+{
+   #if JUCE_IOS
+    const auto p = f.getFullPathName();
+    if (p.isEmpty() || f.exists() || isRemotePath (p)) return f;
+    const auto home = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getParentDirectory();
+    for (const char* marker : { "/Documents/", "/Library/", "/tmp/" })
+    {
+        const int i = p.indexOf (marker);
+        if (i < 0) continue;
+        const auto moved = home.getChildFile (p.substring (i + 1));
+        if (moved.isAChildOf (home) && moved.exists()) return moved;
+    }
+   #endif
+    return f;
+}
+
 struct LibraryEntry
 {
     juce::String assetId;        // juce::Uuid::toString() -- permanent, never reused

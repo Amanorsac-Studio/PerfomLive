@@ -108,6 +108,17 @@ bool Library::load()
         }
 
     adoptLooseCollections();
+
+    // iPhone/iPad: an update moved the app's folder. Point the full paths an
+    // earlier build saved at this build's folder, so they play again.
+    bool moved = false;
+    for (auto& e : allEntries)
+        if (e.external && e.externalPath.isNotEmpty())
+        {
+            const auto now = relocatedIfAppMoved (juce::File (e.externalPath)).getFullPathName();
+            if (now != e.externalPath) { e.externalPath = now; moved = true; }
+        }
+    if (moved) save();
     return true;
 }
 
@@ -177,7 +188,7 @@ juce::File Library::resolve (const juce::String& assetId) const
         // WebDAV handshake that transmits the user's NTLM credentials to
         // whoever runs that host, with no interaction beyond opening a file.
         if (isRemotePath (entry->externalPath)) return {};
-        juce::File file (entry->externalPath);
+        const auto file = relocatedIfAppMoved (juce::File (entry->externalPath));
         return file.existsAsFile() ? file : juce::File();
     }
 

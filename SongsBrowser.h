@@ -89,14 +89,12 @@ public:
     void paint (juce::Graphics& g) override
     {
         ezglass::backdrop (g, *this);
-        auto r = getLocalBounds();
-        auto top = r.removeFromTop (34);
         g.setColour (juce::Colour (0xffa3a6cc));
         g.setFont (juce::Font (juce::FontOptions (12.0f)));
         juce::String line;
         if (scanning) line = "scanning your folders...";
         else line = juce::String ((int) mine.size()) + " of yours" + juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  ")) + juce::String ((int) store.size()) + " from the store";
-        g.drawText (line, top.withTrimmedRight (180).withTrimmedLeft (chipsRight + 16), juce::Justification::centredLeft, true);
+        g.drawText (line, countLineArea, juce::Justification::centredLeft, true);
         if (rows.empty() && ! scanning)
         {
             g.setColour (juce::Colour (0xff6f7099));
@@ -114,16 +112,22 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
+        // A phone held upright (PhoneLibraryPage, Main.cpp): the chips get the
+        // first line to themselves, Folders and Rescan and the count the second.
+        const bool narrow = getWidth() < 480;
         auto top = r.removeFromTop (34).reduced (0, 4);
-        rescanButton.setBounds (top.removeFromRight (74)); top.removeFromRight (6);
-        foldersButton.setBounds (top.removeFromRight (90));
+        auto second = narrow ? r.removeFromTop (34).reduced (0, 4) : top;
+        rescanButton.setBounds (second.removeFromRight (74)); second.removeFromRight (6);
+        foldersButton.setBounds (second.removeFromRight (90));
         juce::Font f (juce::FontOptions (13.0f));
         for (auto* b : { &allChip, &mineChip, &storeChip })
         {
-            b->setBounds (top.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (f, b->getButtonText()) + 28));
+            b->setBounds (top.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (f, b->getButtonText()) + (narrow ? 20 : 28)));
             top.removeFromLeft (4);
         }
         chipsRight = storeChip.getRight();
+        countLineArea = narrow ? second.withTrimmedRight (8)
+                               : juce::Rectangle<int> (chipsRight + 16, 0, juce::jmax (0, getWidth() - 180 - chipsRight - 16), 34);
         r.removeFromTop (6);
         viewport.setBounds (r);
         const int w = viewport.getMaximumVisibleWidth();
@@ -203,7 +207,7 @@ private:
                 g.drawText (song.display().substring (0, 1).toUpperCase(), art.toNearestInt(), juce::Justification::centred, false);
             }
             r.removeFromLeft (12);
-            r.removeFromRight (160);
+            r.removeFromRight (getWidth() < 420 ? 118 : 160);   // Play and Load (narrower on a phone held upright)
 
             // the source badge, top right of the text block -- only when both kinds are in the list
             if (browser.showsBothSources())
@@ -243,7 +247,7 @@ private:
         void resized() override
         {
             auto r = getLocalBounds().reduced (10, 14);
-            load.setBounds (r.removeFromRight (78));
+            load.setBounds (r.removeFromRight (getWidth() < 420 ? 64 : 78));
             r.removeFromRight (8);
             play.setBounds (r.removeFromRight (40));
         }
@@ -366,6 +370,7 @@ private:
     std::vector<std::unique_ptr<Row>> rows;
     juce::TextButton allChip, mineChip, storeChip, foldersButton, rescanButton;
     int chipsRight { 0 };
+    juce::Rectangle<int> countLineArea;   // "3 of yours · 2 from the store"
     juce::Viewport viewport;
     juce::Component list;
     std::map<juce::String, juce::Image> covers;

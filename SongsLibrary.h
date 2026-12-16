@@ -172,14 +172,14 @@ inline juce::var songToVar (const Song& s)
 inline Song songFromVar (const juce::var& v)
 {
     Song s;
-    s.folder = juce::File (v.getProperty ("folder", "").toString());
+    s.folder = productpaths::relocatedIfAppMoved (juce::File (v.getProperty ("folder", "").toString()));
     s.title = v.getProperty ("title", "").toString(); s.album = v.getProperty ("album", "").toString();
     s.key = v.getProperty ("key", "").toString(); s.bpm = (double) v.getProperty ("bpm", 0.0);
-    if (auto* arr = v.getProperty ("stems", {}).getArray()) for (const auto& f : *arr) s.stems.push_back (juce::File (f.toString()));
+    if (auto* arr = v.getProperty ("stems", {}).getArray()) for (const auto& f : *arr) s.stems.push_back (productpaths::relocatedIfAppMoved (juce::File (f.toString())));
     const auto click = v.getProperty ("click", "").toString(), guide = v.getProperty ("guide", "").toString(), cover = v.getProperty ("cover", "").toString();
-    if (click.isNotEmpty()) s.clickFile = juce::File (click);
-    if (guide.isNotEmpty()) s.guideFile = juce::File (guide);
-    if (cover.isNotEmpty()) s.cover = juce::File (cover);
+    if (click.isNotEmpty()) s.clickFile = productpaths::relocatedIfAppMoved (juce::File (click));
+    if (guide.isNotEmpty()) s.guideFile = productpaths::relocatedIfAppMoved (juce::File (guide));
+    if (cover.isNotEmpty()) s.cover = productpaths::relocatedIfAppMoved (juce::File (cover));
     s.archived = (bool) v.getProperty ("archived", false);
     s.source = v.getProperty ("source", "mine").toString();
     s.folderTimeMs = (juce::int64) v.getProperty ("folderTime", 0);
