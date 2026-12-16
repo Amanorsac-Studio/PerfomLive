@@ -29,6 +29,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 #include "Arrangement.h"
 #include "Guide.h"       // ezguide::cueIsOff -- the section menu's Cue choices
 #include "CueDetect.h"   // ezcue::DraftSection -- sections read from a cue track
@@ -463,8 +464,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds();
-        g.setColour (tokens::workspace);
-        g.fillRoundedRectangle (r.toFloat(), 10.0f);
+        ezglass::well (g, r.toFloat(), 12.0f);
 
         auto* arr = host.currentArrangement();
         const int song = host.currentSongIndex();
@@ -490,8 +490,7 @@ public:
         const int queued  = host.queuedSection();
         if (arr->sections.empty())
         {
-            g.setColour (tokens::card);
-            g.fillRoundedRectangle (geo.ruler.toFloat(), 6.0f);
+            ezglass::pane (g, geo.ruler.toFloat(), 6.0f);
             g.setColour (tokens::dim);
             g.setFont (juce::Font (juce::FontOptions (12.0f)));
             g.drawText ("No sections yet. Press + Section, or double-click where a section starts.",
@@ -515,6 +514,7 @@ public:
                 g.setGradientFill (juce::ColourGradient (col.brighter (0.25f), 0.0f, block.getY(),
                                                          col.darker (0.15f), 0.0f, block.getBottom(), false));
                 g.fillRoundedRectangle (block, 5.0f);
+                ezglass::sheen (g, block, 5.0f, 1.2f);
             }
             else
             {
@@ -855,8 +855,7 @@ private:
         const bool live = ! hasAudio[(size_t) l] && host.layerIsLive (song, l);
         const auto name = host.layerName (song, l);
 
-        g.setColour (tokens::card.withAlpha (0.9f));
-        g.fillRoundedRectangle (box.toFloat(), 8.0f);
+        ezglass::pane (g, box.toFloat(), 8.0f);
         g.setColour (col.withAlpha (on ? 0.95f : 0.30f));
         g.fillRoundedRectangle (box.toFloat().removeFromLeft (3.0f).reduced (0.0f, 6.0f), 1.5f);
 
@@ -881,10 +880,7 @@ private:
     {
         if (rect.isEmpty()) return;
         const auto f = rect.toFloat();
-        g.setColour (active ? activeColour : tokens::shell);
-        g.fillRoundedRectangle (f, 4.0f);
-        g.setColour (active ? activeColour.brighter (0.3f) : tokens::border);
-        g.drawRoundedRectangle (f.reduced (0.5f), 4.0f, 1.0f);
+        ezglass::key (g, f.reduced (0.5f), 5.0f, active ? activeColour : tokens::shell, false, false);
         g.setColour (active ? juce::Colours::black.withAlpha (0.85f) : tokens::dim);
         g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
         g.drawText (text, rect, juce::Justification::centred);
@@ -909,7 +905,7 @@ private:
     {
         const auto col = laneColour (l);
         const bool on = host.layerEnabled (song, l);
-        g.setColour (juce::Colour (0xff0b0b18u));
+        g.setColour (juce::Colours::black.withAlpha (0.28f));
         g.fillRoundedRectangle (box.toFloat(), 6.0f);
         if (box.getWidth() < 4 || box.getHeight() < 6) return;
 
@@ -1109,8 +1105,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (tokens::card);
-        g.fillRoundedRectangle (getLocalBounds().toFloat(), 10.0f);
+        ezglass::pane (g, getLocalBounds().toFloat(), 12.0f);
     }
 
     void resized() override
@@ -1341,7 +1336,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (tokens::shell);
+        ezglass::backdrop (g, *this);
 
         auto* arr = host.currentArrangement();
         const int song = host.currentSongIndex();
@@ -1365,12 +1360,11 @@ public:
 
         auto drawTag = [&] (juce::Rectangle<int> box, const char* label, int section, bool isQueued)
         {
-            g.setColour (tokens::card);
-            g.fillRoundedRectangle (box.toFloat(), 10.0f);
+            ezglass::pane (g, box.toFloat(), 12.0f);
             auto col = arr != nullptr && section >= 0 ? sectionColour (*arr, section) : tokens::faint;
             g.setColour (col.withAlpha (0.9f));
-            g.fillRoundedRectangle (box.toFloat().removeFromLeft (6.0f), 3.0f);
-            if (isQueued) { g.setColour (tokens::queued); g.drawRoundedRectangle (box.toFloat(), 10.0f, 1.5f); }
+            g.fillRoundedRectangle (box.toFloat().removeFromLeft (5.0f).reduced (0.0f, 12.0f), 2.5f);
+            if (isQueued) { g.setColour (tokens::queued); g.drawRoundedRectangle (box.toFloat().reduced (0.75f), 12.0f, 1.5f); }
             auto inner = box.reduced (16, 8);
             g.setColour (tokens::faint);
             g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));

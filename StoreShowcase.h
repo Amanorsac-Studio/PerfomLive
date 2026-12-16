@@ -24,6 +24,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 #include <map>
 #include <set>
 #include "CreatorsTab.h"      // creators::kEmail, kInstagram, kInstagramUrl -- one source for the contacts
@@ -225,7 +226,7 @@ public:
         addAndMakeVisible (viewport);
     }
 
-    void paint (juce::Graphics& g) override { g.fillAll (tokens::ground); }
+    void paint (juce::Graphics& g) override { ezglass::backdrop (g, *this); }
     void resized() override { viewport.setBounds (getLocalBounds()); relayout(); }
 
     //-- from the host -----------------------------------------------------------
@@ -430,7 +431,6 @@ private:
         //======================================================================
         void paint (juce::Graphics& g) override
         {
-            g.fillAll (tokens::ground);
             if (owner == nullptr) return;
             const auto clip = g.getClipBounds();
             if (place.view == View::home) paintHero (g);
@@ -1202,8 +1202,7 @@ private:
         void paintHero (juce::Graphics& g)
         {
             const auto card = heroCard.toFloat();
-            g.setColour (tokens::card);
-            g.fillRoundedRectangle (card, 14.0f);
+            ezglass::pane (g, card, 14.0f);
             g.setGradientFill (juce::ColourGradient (tokens::indigo.withAlpha (0.26f), card.getX(), card.getY(),
                                                      tokens::indigo.withAlpha (0.0f), card.getX() + card.getWidth() * 0.7f, card.getBottom(), false));
             g.fillRoundedRectangle (card, 14.0f);
@@ -1287,8 +1286,7 @@ private:
         {
             const auto a = hot.area.toFloat();
             const float rad = 10.0f;
-            if (style == 0) { g.setColour (isHover ? tokens::indigo.brighter (0.15f) : tokens::indigo); g.fillRoundedRectangle (a, rad); }
-            else if (style == 1) { g.setColour (isHover ? tokens::cardHi : tokens::card); g.fillRoundedRectangle (a, rad); }
+            if (style <= 1) ezglass::key (g, a.reduced (0.5f), rad, style == 0 ? tokens::indigo : tokens::card, isHover, false);
             else
             {
                 g.setColour (isHover ? tokens::card : juce::Colours::transparentBlack); g.fillRoundedRectangle (a, rad);
@@ -1426,8 +1424,7 @@ private:
                 {
                     const auto& it = items[(size_t) hot.index];
                     const auto box = isHover ? a.translated (0.0f, -2.0f) : a;
-                    g.setColour (isHover ? tokens::cardHi : tokens::card);
-                    g.fillRoundedRectangle (box, 10.0f);
+                    ezglass::pane (g, box, 10.0f, juce::Colours::transparentBlack, isHover);
                     {
                         juce::Graphics::ScopedSaveState saved (g);
                         juce::Path clip; clip.addRoundedRectangle (box.getX(), box.getY(), box.getWidth(), box.getWidth(), 10.0f, 10.0f, true, true, false, false);
@@ -1478,10 +1475,7 @@ private:
                 case Kind::maker:
                 case Kind::apply:
                 {
-                    g.setColour (isHover ? tokens::cardHi : tokens::card);
-                    g.fillRoundedRectangle (a, 12.0f);
-                    g.setColour (isHover ? tokens::indigo.withAlpha (0.7f) : tokens::border);
-                    g.drawRoundedRectangle (a.reduced (0.5f), 12.0f, 1.0f);
+                    ezglass::pane (g, a, 12.0f, juce::Colours::transparentBlack, isHover, isHover ? tokens::indigo.withAlpha (0.7f) : juce::Colours::transparentBlack);
                     if (hot.kind == Kind::apply && a.getHeight() < 100.0f)   // the small "Apply to sell" button on the creators page
                     {
                         g.setColour (isHover ? tokens::indigo.brighter (0.15f) : tokens::indigo);
@@ -1544,10 +1538,7 @@ private:
                 case Kind::person:
                 {
                     const auto& c = makers[(size_t) hot.index];
-                    g.setColour (isHover ? tokens::cardHi : tokens::card);
-                    g.fillRoundedRectangle (a, 10.0f);
-                    g.setColour (tokens::border);
-                    g.drawRoundedRectangle (a.reduced (0.5f), 10.0f, 1.0f);
+                    ezglass::pane (g, a, 10.0f, juce::Colours::transparentBlack, isHover);
                     auto r = hot.area.reduced (14);
                     drawStoreAvatar (g, r.removeFromLeft (r.getHeight()).toFloat(), c.slug, c.name);
                     r.removeFromLeft (14);
@@ -1566,8 +1557,7 @@ private:
                 case Kind::versionRow:
                 {
                     const auto& v = items[(size_t) hot.index];
-                    g.setColour (isHover ? tokens::cardHi : tokens::card);
-                    g.fillRoundedRectangle (a, 10.0f);
+                    ezglass::pane (g, a, 10.0f, juce::Colours::transparentBlack, isHover);
                     auto r = hot.area.reduced (8);
                     paintCover (g, r.removeFromLeft (r.getHeight()).toFloat(), v, 5.0f);
                     r.removeFromLeft (12);
@@ -1587,10 +1577,8 @@ private:
                 case Kind::prodBuy:
                 {
                     const bool on = hot.index == 1;
-                    g.setColour (on ? tokens::card.interpolatedWith (tokens::indigo, 0.10f) : tokens::card);
-                    g.fillRoundedRectangle (a, 10.0f);
-                    g.setColour (on ? tokens::indigo : (isHover ? tokens::border.brighter (0.4f) : tokens::border));
-                    g.drawRoundedRectangle (a.reduced (0.5f), 10.0f, on ? 1.5f : 1.0f);
+                    ezglass::pane (g, a, 10.0f, on ? tokens::indigo.withAlpha (0.10f) : juce::Colours::transparentBlack, isHover,
+                                   on ? tokens::indigo : juce::Colours::transparentBlack, on ? 1.5f : 1.0f);
                     auto r = hot.area.reduced (16, 10);
                     auto radio = r.removeFromLeft (18).withSizeKeepingCentre (18, 18).toFloat();
                     g.setColour (on ? tokens::indigo : tokens::faint);

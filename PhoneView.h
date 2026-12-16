@@ -21,6 +21,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 #include "PlaybackView.h"   // ezplayback::PlaybackHost, tokens, sectionColour
 
 namespace ezphone
@@ -84,12 +85,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (tk::workspace);
+        ezglass::backdrop (g, *this);
         // top bar
-        g.setColour (tk::shell);
-        g.fillRect (topBar);
-        g.setColour (tk::border);
-        g.fillRect (topBar.removeFromBottom (1));
+        ezglass::bar (g, topBar);
         g.setColour (tk::bright);
         g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)).withExtraKerningFactor (0.02f));
         g.drawText ("PERFORM", brandArea, juce::Justification::centredLeft, false);
@@ -293,13 +291,9 @@ private:
 
     void paintContent (juce::Graphics& g)
     {
-        g.fillAll (tk::workspace);
-        // now playing
+        // now playing (the ground is the view's own, behind this)
         auto c = nowCard.toFloat();
-        g.setColour (tk::card);
-        g.fillRoundedRectangle (c, 12.0f);
-        g.setColour (tk::border);
-        g.drawRoundedRectangle (c.reduced (0.5f), 12.0f, 1.0f);
+        ezglass::pane (g, c, 12.0f);
         auto r = nowCard.reduced (14, 10);
         const int song = host.currentSongIndex();
         g.setColour (tk::bright);

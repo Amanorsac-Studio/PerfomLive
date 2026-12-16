@@ -27,9 +27,9 @@ INCLUDE=(
   CMakeLists.txt
   # app sources
   Main.cpp Library.cpp Library.h ProjectFile.cpp ProjectFile.h
-  ActionRegistry.h Arrangement.h Beta.h CreatorsTab.h DeckCard.h Deck.h EzDSP.h
+  ActionRegistry.h Arrangement.h CreatorsTab.h DeckCard.h Deck.h EzDSP.h
   Importer.h KeyBindingMap.h Metronome.h MidiActionRouter.h Mixer.h OneShotVoice.h
-  PlaybackView.h ProductPaths.h Session.h SignatureManager.h UiArt.h WarpIntegration.h
+  PlaybackView.h ProductPaths.h Session.h SignatureManager.h UiArt.h Glass.h WarpIntegration.h
   BrowserTab.h DownloadManager.h CueDetect.h CueReview.h Guide.h InstrumentHost.h
   SectionNameField.h SpeechCues.h SpeechCues_win.cpp StemImport.h StoreShowcase.h TouchSupport.h
   AmanorsacStore.h StorePanels.h SongsLibrary.h SongsBrowser.h PhoneView.h PhonePerform.h PhoneRemote.h StoreVault.h PluginManager.h

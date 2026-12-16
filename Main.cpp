@@ -31,9 +31,9 @@
 #include "SignatureManager.h"
 #include "Arrangement.h"
 #include "UiArt.h"
+#include "Glass.h"         // the light glass surface every panel and key is drawn with
 #include "ProductPaths.h"   // the only two folders the app writes to (Build Standard B48)
-#include "Beta.h"           // PERFORMLIVE BETA (Testing): label and fixed end date
-#include "CreatorsTab.h"    // the STORE page for the beta, and the end-of-beta window
+#include "CreatorsTab.h"    // the creators page, opened from the STORE
 #include "ProjectFile.h"
 
 // PX-B: these two arrays are indexed by loops bounded by ezdeck::kNumLayers.
@@ -364,10 +364,17 @@ public:
     void drawPopupMenuBackgroundWithOptions (juce::Graphics& g, int width, int height, const juce::PopupMenu::Options&) override
     {
         const auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
-        g.setColour (juce::Colour (kLafCard));
-        g.fillRoundedRectangle (r, 10.0f);
-        g.setColour (juce::Colour (kLafBorder));
-        g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+        fillSolidGlass (g, r, 10.0f);
+    }
+
+    /** A menu, an alert and a tooltip are windows of their own with nothing
+        behind them to show through, so they are solid, lit the same way. */
+    static void fillSolidGlass (juce::Graphics& g, juce::Rectangle<float> r, float radius)
+    {
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff211f3a), 0.0f, r.getY(), juce::Colour (0xff131323), 0.0f, r.getBottom(), false));
+        g.fillRoundedRectangle (r, radius);
+        ezglass::sheen (g, r, radius, 0.45f);
+        ezglass::rim (g, r.reduced (0.5f), radius, 0.9f);
     }
 
     void drawPopupMenuSectionHeaderWithOptions (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& sectionName,
@@ -397,8 +404,7 @@ public:
         const bool enabled = item.isEnabled;
         if (isHighlighted && enabled)
         {
-            g.setColour (juce::Colour (kLafIndigo));
-            g.fillRoundedRectangle (r.toFloat(), 7.0f);
+            ezglass::key (g, r.toFloat(), 8.0f, juce::Colour (kLafIndigo), false, false);
         }
 
         auto textColour = item.colour != juce::Colour() ? item.colour
@@ -458,12 +464,9 @@ public:
                        juce::TextLayout& textLayout) override
     {
         const auto r = alert.getLocalBounds().toFloat();
-        g.setColour (juce::Colour (kLafCard));
-        g.fillRoundedRectangle (r, 12.0f);
+        fillSolidGlass (g, r, 12.0f);
         g.setColour (juce::Colour (kLafIndigo).withAlpha (0.9f));
         g.fillRoundedRectangle (r.withWidth (5.0f).reduced (0.0f, 14.0f), 2.5f);
-        g.setColour (juce::Colour (kLafBorder));
-        g.drawRoundedRectangle (alert.getLocalBounds().toFloat().reduced (0.5f), 12.0f, 1.0f);
 
         // JUCE's AlertWindow already puts the title (bold) and the message into
         // textLayout, laid out for textArea. Drawing the title again here is
@@ -505,17 +508,25 @@ public:
         const bool on = b.getToggleState();
         auto fill = backgroundColour;
         if (fill == juce::Colour (kLafCard) || fill.getBrightness() < 0.2f) fill = juce::Colour (on ? kLafIndigo : kLafCard);
-        if (isDown) fill = fill.brighter (0.25f);
-        else if (isHighlighted) fill = fill.brighter (0.10f);
-        g.setColour (fill);
-        g.fillRoundedRectangle (r, 8.0f);
-        g.setColour (juce::Colour (on ? kLafIndigo : kLafBorder).brighter (isHighlighted ? 0.3f : 0.0f));
-        g.drawRoundedRectangle (r, 8.0f, 1.0f);
+        ezglass::key (g, r, ezglass::keyRadius (r.getHeight()), fill, isHighlighted, isDown);
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
     {
         return juce::Font (juce::FontOptions (juce::jmin (14.0f, (float) buttonHeight * 0.45f), juce::Font::bold));
+    }
+
+    void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
+                       int, int, int, int, juce::ComboBox& box) override
+    {
+        ezglass::combo (g, width, height, isButtonDown, box);
+    }
+
+    juce::Font getComboBoxFont (juce::ComboBox& box) override { return juce::Font (juce::FontOptions (juce::jlimit (11.0f, 14.0f, (float) box.getHeight() * 0.45f))); }
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        label.setBounds (8, 1, box.getWidth() - 30, box.getHeight() - 2);
+        label.setFont (getComboBoxFont (box));
     }
 
     // ---- tooltips ------------------------------------------------------------------
@@ -541,10 +552,7 @@ public:
     void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override
     {
         const auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
-        g.setColour (juce::Colour (kLafShell).withAlpha (0.97f));
-        g.fillRoundedRectangle (r, 8.0f);
-        g.setColour (juce::Colour (kLafBorder));
-        g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
+        fillSolidGlass (g, r, 8.0f);
         layoutTooltipText (text, juce::Colour (kLafBright)).draw (g, r.reduced (11.0f, 7.0f));
     }
 
@@ -554,7 +562,7 @@ public:
     {
         juce::Rectangle<int> thumb = isVertical ? juce::Rectangle<int> (x + 2, thumbStart, width - 4, thumbSize)
                                                 : juce::Rectangle<int> (thumbStart, y + 2, thumbSize, height - 4);
-        g.setColour (juce::Colour (kLafBorder).brighter (isMouseDown ? 0.5f : isMouseOver ? 0.25f : 0.0f));
+        g.setColour (juce::Colours::white.withAlpha (isMouseDown ? 0.42f : isMouseOver ? 0.32f : 0.20f));
         g.fillRoundedRectangle (thumb.toFloat(), 3.0f);
     }
 
@@ -734,7 +742,6 @@ public:
         const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
         const float radius = 8.0f;
 
-        const juce::Colour kCard       (0xff151527);
         const juce::Colour kQueued     (0xffffc933);
         const juce::Colour kPlay       (0xff2ee86a);
         const juce::Colour kTextBright (0xfff2f0ff);
@@ -756,14 +763,7 @@ public:
             }
         }
 
-        g.setColour (kCard);
-        g.fillRoundedRectangle (bounds, radius);
-
-        if (state == State::playing)
-        {
-            g.setColour (kPlay.withAlpha (0.25f));
-            g.fillRoundedRectangle (bounds, radius);
-        }
+        ezglass::pane (g, bounds, radius, state == State::playing ? kPlay.withAlpha (0.25f) : juce::Colours::transparentBlack, hovering);
 
         if (state == State::queued)
         {
@@ -788,26 +788,13 @@ public:
             g.setColour (kPlay);
             g.drawRoundedRectangle (bounds, radius, 2.0f);
         }
-        else
-        {
-            g.setColour (juce::Colour (0xff2b2b4d));
-            g.drawRoundedRectangle (bounds, radius, 1.0f);
-        }
+        // otherwise the pane's own lit edge is the border
 
         if (rowHasAccent)
         {
             auto strip = getLocalBounds().toFloat().removeFromLeft (4.0f).reduced (1.0f, 3.0f);
             g.setColour (rowAccentColour);
             g.fillRoundedRectangle (strip, 2.0f);
-        }
-
-        // Phase 1.1 P7 "hover": a faint overlay, independent of and on top
-        // of whatever idle/queued/playing colouring already applies -- "you
-        // are pointing at this," not a second state to track.
-        if (hovering)
-        {
-            g.setColour (juce::Colours::white.withAlpha (0.05f));
-            g.fillRoundedRectangle (bounds, radius);
         }
 
         // Owner #9 layout: big slot name, signature below, tempo below that,
@@ -991,7 +978,7 @@ public:
         // SessionComponent's own forward point).
         const juce::Colour kSlotEmpty  (0xff0f0f1d);
         const juce::Colour kCard       (0xff151527);
-        const juce::Colour kBorder     (0xff2b2b4d);
+        const juce::Colour kBorder     (0xff41416c);   // the dashes of an empty slot, on glass
         const juce::Colour kPlay       (0xff2ee86a);
         const juce::Colour kTextFaint  (0xff6f7099);
         const juce::Colour kTextBright (0xfff2f0ff);
@@ -1054,8 +1041,8 @@ public:
         }
         else
         {
-            g.setColour (state == State::empty ? kSlotEmpty : kCard);
-            g.fillRoundedRectangle (bounds, radius);
+            if (state == State::empty) ezglass::well (g, bounds, radius, 0.20f);
+            else                       ezglass::pane (g, bounds, radius);
         }
 
         if (state == State::empty)
@@ -1072,11 +1059,12 @@ public:
             g.setColour (state == State::playing ? accentColour.brighter (0.8f)
                                                   : accentColour.brighter (0.15f).withAlpha (0.9f));
             g.drawRoundedRectangle (bounds, radius, state == State::playing ? 2.0f : 1.0f);
+            if (state != State::playing) ezglass::rim (g, bounds, radius, 0.9f);
         }
-        else
+        else if (state == State::playing)
         {
-            g.setColour (state == State::playing ? kPlay : kBorder);
-            g.drawRoundedRectangle (bounds, radius, state == State::playing ? 2.0f : 1.0f);
+            g.setColour (kPlay);
+            g.drawRoundedRectangle (bounds, radius, 2.0f);
         }
 
         // Text must stay readable on ANY of the eight swatch colours: bright
@@ -1290,11 +1278,28 @@ private:
 class TactileButtonLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
+    // A selected tab or page is marked by its fill, and its words were left in
+    // the dim unselected colour: hard to read on the accent. Bright there.
+    void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
+    {
+        const bool on = b.getToggleState();
+        auto words = b.findColour (on ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId);
+        const auto fill = b.findColour (on ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId);
+        if (words == juce::Colour (0xffa3a6cc) && ! fill.isTransparent() && ! ezglass::isNeutral (fill)) words = juce::Colour (0xfff2f0ff);
+        g.setColour (words.withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+        const auto font = getTextButtonFont (b, b.getHeight());
+        g.setFont (font);
+        const int inset = juce::jmin (4, b.proportionOfHeight (0.3f));
+        const int side = juce::jmin (juce::roundToInt (font.getHeight() * 0.6f), 2 + juce::jmin (b.getWidth(), b.getHeight()) / 4);
+        const int w = b.getWidth() - side * 2;
+        if (w > 0) g.drawFittedText (b.getButtonText(), side, inset, w, b.getHeight() - inset * 2, juce::Justification::centred, 2);
+    }
+
     void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour& backgroundColour,
                                 bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
-        const float radius = juce::jmin (8.0f, bounds.getHeight() * 0.35f);
+        const float radius = ezglass::keyRadius (bounds.getHeight());
 
         // A fully transparent base (e.g. addSignatureButton/addSceneButton's
         // deliberately chromeless "+") stays chromeless -- no gradient, no
@@ -1302,34 +1307,10 @@ public:
         if (backgroundColour.getAlpha() == 0)
             return;
 
-        // Ambient drop shadow: a real (not faked) blur via juce::DropShadow,
-        // omitted while held -- a sunk key casts no shadow of its own.
-        if (! shouldDrawButtonAsDown)
-        {
-            juce::Path shadowPath;
-            shadowPath.addRoundedRectangle (bounds, radius);
-            juce::DropShadow (juce::Colours::black.withAlpha (0.4f), 5, { 0, 2 }).drawForPath (g, shadowPath);
-        }
-
-        auto base = shouldDrawButtonAsHighlighted ? backgroundColour.brighter (0.12f) : backgroundColour;
-        if (shouldDrawButtonAsDown) base = base.darker (0.18f);
-
-        juce::ColourGradient grad (base.brighter (0.16f), bounds.getX(), bounds.getY(),
-                                    base.darker (0.10f), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (bounds, radius);
-
-        // Bevel: inset highlight along the top edge, inset shadow along the
-        // bottom -- both dimmed and the highlight nearly gone when held, so
-        // a pressed button reads as recessed rather than raised.
-        const float inset = radius * 0.4f;
-        g.setColour (juce::Colours::white.withAlpha (shouldDrawButtonAsDown ? 0.03f : 0.16f));
-        g.drawLine (bounds.getX() + inset, bounds.getY() + 1.0f, bounds.getRight() - inset, bounds.getY() + 1.0f, 1.0f);
-        g.setColour (juce::Colours::black.withAlpha (shouldDrawButtonAsDown ? 0.4f : 0.22f));
-        g.drawLine (bounds.getX() + inset, bounds.getBottom() - 1.0f, bounds.getRight() - inset, bounds.getBottom() - 1.0f, 1.0f);
-
-        g.setColour (juce::Colour (0xff2b2b4d).withAlpha (0.85f));   // kBorder
-        g.drawRoundedRectangle (bounds, radius, 1.0f);
+        // Glass.h: a neutral key is clear glass over the window's light, a
+        // coloured one (play, the accent) keeps its colour under the sheen.
+        // No drop shadow: it would show through the glass.
+        ezglass::key (g, bounds, radius, backgroundColour, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
     }
 
     // Same bevel/gradient language as drawButtonBackground above, applied to
@@ -1337,29 +1318,9 @@ public:
     // as the same kind of raised control as everything around it, not a
     // visually distinct flat box.
     void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
-                        int buttonX, int buttonY, int buttonW, int buttonH, juce::ComboBox& box) override
+                       int, int, int, int, juce::ComboBox& box) override
     {
-        juce::ignoreUnused (buttonX, buttonY, buttonW, buttonH);
-        auto bounds = juce::Rectangle<float> (0, 0, (float) width, (float) height).reduced (0.5f);
-        const float radius = juce::jmin (6.0f, bounds.getHeight() * 0.3f);
-
-        auto base = box.findColour (juce::ComboBox::backgroundColourId);
-        if (isButtonDown) base = base.darker (0.18f);
-
-        juce::ColourGradient grad (base.brighter (0.14f), bounds.getX(), bounds.getY(),
-                                    base.darker (0.08f), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (bounds, radius);
-        g.setColour (juce::Colour (0xff2b2b4d).withAlpha (0.85f));   // kBorder
-        g.drawRoundedRectangle (bounds, radius, 1.0f);
-
-        const float cx = bounds.getRight() - 12.0f, cy = bounds.getCentreY();
-        juce::Path arrow;
-        arrow.startNewSubPath (cx - 4.0f, cy - 2.0f);
-        arrow.lineTo (cx, cy + 2.0f);
-        arrow.lineTo (cx + 4.0f, cy - 2.0f);
-        g.setColour (box.findColour (juce::ComboBox::textColourId).withAlpha (0.7f));
-        g.strokePath (arrow, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        ezglass::combo (g, width, height, isButtonDown, box);
     }
 
     juce::Font getComboBoxFont (juce::ComboBox& box) override { return juce::Font (juce::FontOptions (juce::jlimit (11.0f, 13.0f, (float) box.getHeight() * 0.5f))); }
@@ -1807,16 +1768,7 @@ public:
         // same "raised glass" language TactileButtonLookAndFeel established
         // for buttons, inlined here since a Component's own paint() can't
         // borrow a LookAndFeel's drawButtonBackground().
-        {
-            juce::Path shadowPath;
-            shadowPath.addRoundedRectangle (bounds, 10.0f);
-            juce::DropShadow (juce::Colours::black.withAlpha (0.35f), 6, { 0, 2 }).drawForPath (g, shadowPath);
-        }
-        const juce::Colour base (0xff151527);   // kCard
-        juce::ColourGradient frameGrad (base.brighter (0.10f), bounds.getX(), bounds.getY(),
-                                         base.darker (0.08f), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (frameGrad);
-        g.fillRoundedRectangle (bounds, 10.0f);
+        ezglass::pane (g, bounds, 10.0f);
 
         // Metro/Master's own tinted wash (amber/indigo respectively, see
         // constructor's own comment) -- every ordinary channel strip passes
@@ -1832,8 +1784,11 @@ public:
             g.setColour (accent.withAlpha (0.08f));
             g.fillRoundedRectangle (bounds, 10.0f);
         }
-        g.setColour (soloed ? accent : (! tintColour.isTransparent() ? tintColour.withAlpha (0.4f) : juce::Colour (0xff2b2b4d)));   // accent : tint : kBorder
-        g.drawRoundedRectangle (bounds, 10.0f, soloed ? 2.0f : 1.0f);
+        if (soloed || ! tintColour.isTransparent())   // otherwise the pane's own lit edge
+        {
+            g.setColour (soloed ? accent : tintColour.withAlpha (0.4f));
+            g.drawRoundedRectangle (bounds, 10.0f, soloed ? 2.0f : 1.0f);
+        }
 
         // ---- §3.2 name ----
         g.setColour (isTabChannel ? accent : juce::Colour (0xfff2f0ff));   // accent : kTextBright
@@ -2299,8 +2254,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xff151527));   // kCard
-        g.fillRoundedRectangle (bounds, 8.0f);
+        ezglass::well (g, bounds, 8.0f, 0.30f);
 
         // Same "fast attack, slow decay" ease DeckCard::livePulseBrightness()
         // uses, but a narrower range (0.85-1.0) -- this is a numeric
@@ -2385,7 +2339,7 @@ public:
         const float radius = 8.0f;
 
         const juce::Colour kIndigoDim (0xff3a2f6b);
-        const juce::Colour kBorder    (0xff2b2b4d);
+        const juce::Colour kBorder    (0xff4c4c7c);   // dashes: brighter than the old card border, they sit on glass
         const juce::Colour kQueued    (0xffffc933);
         const juce::Colour kTextFaint (0xff6f7099);
         const juce::Colour kTextBright(0xfff2f0ff);
@@ -2405,7 +2359,8 @@ public:
 
         if (! filled)
         {
-            g.setColour (kIndigoDim.withAlpha (0.40f));
+            ezglass::well (g, bounds, radius, 0.16f);
+            g.setColour (kIndigoDim.withAlpha (0.42f));
             g.fillRoundedRectangle (bounds, radius);
             juce::Path outline, dashed;
             outline.addRoundedRectangle (bounds, radius);
@@ -2436,8 +2391,9 @@ public:
             else
                 g.setColour (accent.withMultipliedBrightness (0.40f).withMultipliedSaturation (0.85f));
             g.fillRoundedRectangle (bounds, radius);
-            g.setColour (active ? accent : accent.withMultipliedBrightness (0.65f));
-            g.drawRoundedRectangle (bounds, radius, active ? 2.0f : 1.0f);
+            ezglass::sheen (g, bounds, radius, active ? 1.3f : 0.9f);
+            if (active) { g.setColour (accent); g.drawRoundedRectangle (bounds, radius, 2.0f); }
+            else        ezglass::rim (g, bounds, radius, 1.1f);
 
             // Owner direction "light (motion) up when engaged and playing":
             // a visible inner light-up -- concentric white-hot strokes
@@ -2592,8 +2548,7 @@ public:
             }
         }
 
-        g.setColour (selected ? accent : kIndigoDim);
-        g.fillRoundedRectangle (bounds, radius);
+        ezglass::key (g, bounds, radius, selected ? accent : kIndigoDim, false, pressed);
 
         if (pressed)
         {
@@ -2671,10 +2626,7 @@ public:
         const juce::Colour kTextFaint (0xff6f7099);
         const juce::Colour kTextDim   (0xffa3a6cc);
 
-        g.setColour (kCard);
-        g.fillRect (getLocalBounds());
-        g.setColour (kBorder);
-        g.fillRect (getLocalBounds().removeFromBottom (1));
+        ezglass::bar (g, getLocalBounds());
 
         // grip affordance -- three short centred lines, the same visual
         // shorthand for "drag me" used by native OS window splitters.
@@ -2739,8 +2691,10 @@ public:
     {
         if (message.isEmpty()) return;
         auto area = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xe0202030));
-        g.fillRoundedRectangle (area, 8.0f);
+        g.setColour (juce::Colour (0xf0242240));
+        g.fillRoundedRectangle (area, 12.0f);
+        ezglass::sheen (g, area, 12.0f, 0.8f);
+        ezglass::rim (g, area.reduced (0.5f), 12.0f);
         g.setColour (juce::Colours::white);
         g.setFont (juce::Font (juce::FontOptions (15.0f)));
         g.drawFittedText (message, getLocalBounds().reduced (12, 6), juce::Justification::centred, 3);
@@ -4035,19 +3989,8 @@ public:
         // Visual-polish pass (LoopLab reference): a real ambient drop
         // shadow plus a top-lit gradient fill, same "raised glass" language
         // as the rest of this pass -- was a flat kCard/kCardHover rectangle.
-        {
-            juce::Path shadowPath;
-            shadowPath.addRoundedRectangle (bounds, radius);
-            juce::DropShadow (juce::Colours::black.withAlpha (0.3f), 5, { 0, 2 }).drawForPath (g, shadowPath);
-        }
-        const juce::Colour base (hovering ? 0xff23263au : 0xff151527u);   // kCardHover / kCard
-        juce::ColourGradient cardGrad (base.brighter (0.08f), bounds.getX(), bounds.getY(),
-                                        base.darker (0.06f), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (cardGrad);
-        g.fillRoundedRectangle (bounds, radius);
-
-        g.setColour (juce::Colour (auditioning ? 0xff2ee86au : 0xff2b2b4du));   // kPlay / kBorder
-        g.drawRoundedRectangle (bounds, radius, auditioning ? 2.0f : 1.0f);
+        ezglass::pane (g, bounds, radius, juce::Colours::transparentBlack, hovering);
+        if (auditioning) { g.setColour (juce::Colour (0xff2ee86au)); g.drawRoundedRectangle (bounds, radius, 2.0f); }   // kPlay
 
         // Phase 1.1 P2 "a shared color" for an auto-detected stem-set
         // collection -- same left-edge accent-stripe idiom DeckTriggerCell's
@@ -4127,9 +4070,8 @@ public:
     void paintListRow (juce::Graphics& g)
     {
         auto bounds = getLocalBounds();
-        g.setColour (juce::Colour (altShade ? 0xff151527u : 0xff0c0c17u));   // kCard / kShellBg
-        g.fillRect (bounds);
-        if (hovering) { g.setColour (juce::Colour (0xff23263au).withAlpha (0.6f)); g.fillRect (bounds); }   // kCardHover, mouse nicety only
+        const float lift = (altShade ? 0.045f : 0.0f) + (hovering ? 0.07f : 0.0f);   // bands of clear glass; hover is a mouse nicety only
+        if (lift > 0.0f) { g.setColour (juce::Colours::white.withAlpha (lift)); g.fillRect (bounds); }
 
         if (hasCollection)
         {
@@ -4365,7 +4307,7 @@ public:
 
         if (listMode)
         {
-            g.setColour (juce::Colour (hovering ? 0xff23263au : 0xff151527u));   // kCardHover / kCard
+            g.setColour (juce::Colours::white.withAlpha (hovering ? 0.12f : 0.045f));
             g.fillRect (getLocalBounds());
             auto area = getLocalBounds().reduced (8, 4);
             drawCover (g, area.removeFromLeft (36).toFloat(), 5.0f);
@@ -4382,13 +4324,7 @@ public:
         }
 
         const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-        {
-            juce::Path shadowPath;
-            shadowPath.addRoundedRectangle (bounds, 8.0f);
-            juce::DropShadow (juce::Colours::black.withAlpha (0.3f), 5, { 0, 2 }).drawForPath (g, shadowPath);
-        }
-        g.setColour (juce::Colour (hovering ? 0xff23263au : 0xff151527u));
-        g.fillRoundedRectangle (bounds, 8.0f);
+        ezglass::pane (g, bounds, 8.0f, juce::Colours::transparentBlack, hovering);
 
         auto area = getLocalBounds().reduced (6);
         drawCover (g, area.removeFromTop (area.getHeight() - 38).toFloat(), 6.0f);
@@ -4574,10 +4510,8 @@ public:
         const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
         const float radius = bounds.getHeight() * 0.5f;   // fully-rounded "pill" -- the brief's own "rounded modern styling"
 
-        g.setColour (juce::Colour (0xff151527u));   // kCard
-        g.fillRoundedRectangle (bounds, radius);
-        g.setColour (juce::Colour (editor.hasKeyboardFocus (false) ? 0xff7c5cffu : 0xff2b2b4du));   // kIndigo when focused / kBorder otherwise
-        g.drawRoundedRectangle (bounds, radius, 1.0f);
+        ezglass::well (g, bounds, radius, 0.30f);
+        if (editor.hasKeyboardFocus (false)) { g.setColour (juce::Colour (0xff7c5cffu)); g.drawRoundedRectangle (bounds, radius, 1.5f); }   // kIndigo when focused
 
         // hand-drawn magnifying glass -- circle + handle stroke
         g.setColour (juce::Colour (0xff6f7099u));   // kTextFaint
@@ -6180,10 +6114,8 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xff151527u));
-        g.fillRoundedRectangle (b, 6.0f);
-        g.setColour (dragging ? accent : juce::Colour (0xff2b2b4du));
-        g.drawRoundedRectangle (b, 6.0f, dragging ? 1.6f : 1.0f);
+        ezglass::well (g, b, 6.0f, 0.30f);
+        if (dragging) { g.setColour (accent); g.drawRoundedRectangle (b, 6.0f, 1.6f); }
 
         g.setColour (juce::Colour (0xfff2f0ffu));
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 15.0f, juce::Font::bold)));
@@ -6706,8 +6638,7 @@ public:
         // it -- they were near-misses for the old shell/border values rather
         // than exact matches, so the search-and-replace never saw them. Now on
         // the real tokens.
-        g.setColour (juce::Colour (0xff0c0c17u));   // == performlive::kShellBg
-        g.fillAll();
+        ezglass::backdrop (g, *this);
         g.setColour (accent);
         g.fillRect (getLocalBounds().removeFromLeft (3));
         g.setColour (juce::Colour (0xff2b2b4du));   // == performlive::kBorder
@@ -6720,10 +6651,7 @@ public:
         auto panel = [&] (juce::Rectangle<int> r)
         {
             if (r.isEmpty()) return;
-            g.setColour (juce::Colour (0xff151527u));   // == performlive::kCard
-            g.fillRoundedRectangle (r.toFloat(), 8.0f);
-            g.setColour (juce::Colour (0xff2b2b4du));
-            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 8.0f, 1.0f);
+            ezglass::pane (g, r.toFloat(), 10.0f);
         };
         panel (tempoPanelRect);
         panel (gainPanelRect);
@@ -7280,8 +7208,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (juce::Colour (0xff14151fu));   // == performlive::kShellBg
-        g.fillAll();
+        ezglass::backdrop (g, *this);
         g.setColour (accent);
         g.fillRect (getLocalBounds().removeFromLeft (3));
         g.setColour (juce::Colour (0xff272a3du));   // == performlive::kBorder
@@ -7293,8 +7220,7 @@ public:
         // straight from voice.left -- safe: the audio thread only ever
         // READS this vector after load (see loadVoiceClip()), never writes
         // it while playing, so there's no race reading it here for display.
-        g.setColour (juce::Colour (0xff151527u));   // == performlive::kCard
-        g.fillRoundedRectangle (waveformArea.toFloat(), 6.0f);
+        ezglass::well (g, waveformArea.toFloat(), 8.0f);
 
         if (voice.left.empty())
         {
@@ -7587,7 +7513,7 @@ class DockShellView : public juce::Component
 public:
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff0c0c17u));   // == performlive::kShellBg
+        ezglass::backdrop (g, *this);   // opaque: it covers whatever is behind the dock
     }
 };
 
@@ -7635,13 +7561,13 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        const juce::Colour amber (0xffffc933), cyan (0xff00d9ff), card (0xff151527), dim (0xff6f7099), bright (0xfff2f0ff);
+        const juce::Colour amber (0xffffc933), cyan (0xff00d9ff), dim (0xff6f7099), bright (0xfff2f0ff);
         auto area = getLocalBounds().reduced (2);
         const int gap = 4;
         const int h = (area.getHeight() - gap) / 2;
-        drawPill (g, area.removeFromTop (h).toFloat(), "CLICK", amber, hasClick, clickLit, useSongClick, card, dim, bright);
+        drawPill (g, area.removeFromTop (h).toFloat(), "CLICK", amber, hasClick, clickLit, useSongClick, dim, bright);
         area.removeFromTop (gap);
-        drawPill (g, area.toFloat(), "GUIDE", cyan, hasGuide, guideLit, useSongGuide, card, dim, bright);
+        drawPill (g, area.toFloat(), "GUIDE", cyan, hasGuide, guideLit, useSongGuide, dim, bright);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -7659,20 +7585,18 @@ public:
 
 private:
     static void drawPill (juce::Graphics& g, juce::Rectangle<float> r, const char* label, juce::Colour accent,
-                          bool has, bool lit, bool song, juce::Colour card, juce::Colour dim, juce::Colour bright)
+                          bool has, bool lit, bool song, juce::Colour dim, juce::Colour bright)
     {
         const float radius = 6.0f;
         if (has && lit)
         {
             g.setColour (accent.withAlpha (0.10f));
             g.fillRoundedRectangle (r.expanded (2.0f), radius + 2.0f);
-            g.setColour (accent.withAlpha (0.85f));
-            g.fillRoundedRectangle (r, radius);
+            ezglass::key (g, r, radius, accent.withAlpha (0.85f), false, false);
         }
         else
         {
-            g.setColour (card);
-            g.fillRoundedRectangle (r, radius);
+            if (has) ezglass::pane (g, r, radius); else ezglass::well (g, r, radius, 0.18f);
             if (has) { g.setColour (accent.withAlpha (0.8f)); g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.5f); }
             else
             {
@@ -7712,12 +7636,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (juce::Colour (0xff0c0c17));   // == performlive::kShellBg
-        g.fillRect (sceneBarBgArea);
-
-        // the song-tracks column between the rail and the decks (GuideSlotCell)
-        g.setColour (juce::Colour (0xff0c0c17));
-        g.fillRect (guideColBgArea);
+        // No fill behind the song-tracks column (GuideSlotCell): the window's
+        // light, painted by SessionComponent, shows through.
+        ezglass::bar (g, sceneBarBgArea);
         g.setColour (juce::Colour (0xffa3a6cc));
         g.setFont (performfonts::headingFont (9.0f).withExtraKerningFactor (0.01f));
         g.drawFittedText ("SONG\nTRACKS", guideColBgArea.reduced (6, 18).removeFromTop (24),
@@ -7729,7 +7650,7 @@ public:
 
         // vertical signature rail's card background -- the buttons
         // themselves are real components, positioned in resized()
-        g.setColour (juce::Colour (0xff151527));   // == performlive::kCard
+        g.setColour (juce::Colours::white.withAlpha (0.035f));
         g.fillRect (railBgArea);
         g.setColour (juce::Colour (0xffa3a6cc));
         g.setFont (performfonts::headingFont (10.0f).withExtraKerningFactor (0.01f));
@@ -7737,8 +7658,7 @@ public:
                            juce::Justification::centredLeft, 2);
 
         // the deck-grid workspace panel background
-        g.setColour (juce::Colour (0xff07070f));   // == performlive::kWorkspaceBg
-        g.fillRoundedRectangle (deckPanelArea.toFloat(), 10.0f);
+        ezglass::well (g, deckPanelArea.toFloat(), 12.0f);
     }
 };
 
@@ -7781,6 +7701,7 @@ public:
 
     SessionComponent()
     {
+        ezglass::markAsRoot (*this);   // every pane inside lines up with this window's light
         formatManager.registerBasicFormats();
         session.setTempo (masterTempo);
         const auto ctorT0 = juce::Time::getMillisecondCounter();
@@ -7819,6 +7740,7 @@ public:
                 logoImage = juce::ImageFileFormat::loadFrom (logoFile);
             if (! logoImage.isValid())
                 logoImage = juce::ImageCache::getFromMemory (BinaryData::logo_png, BinaryData::logo_pngSize);
+            logoImage = ezglass::liftOffBlack (logoImage);
         }
 
         // Milestone 16: the default library root (MILESTONE_16_ARCHITECTURE.md's
@@ -8224,7 +8146,7 @@ public:
         outputVolumeSlider.setColour (juce::Slider::trackColourId,             juce::Colour (performlive::kIndigo));
         outputVolumeSlider.setColour (juce::Slider::thumbColourId,             juce::Colour (performlive::kIndigo).brighter (0.25f));
         outputVolumeSlider.setColour (juce::Slider::textBoxTextColourId,       juce::Colour (performlive::kTextBright));
-        outputVolumeSlider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (performlive::kCard));
+        outputVolumeSlider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         outputVolumeSlider.setColour (juce::Slider::textBoxOutlineColourId,    juce::Colours::transparentBlack);
         outputVolumeSlider.onValueChange = [this] { mixer.setMasterGain ((float) outputVolumeSlider.getValue()); };
         addAndMakeVisible (outputVolumeSlider);
@@ -8864,8 +8786,8 @@ public:
         // Owner: "build me a fake store that looks like this ... all buttons
         // say coming soon." STORE opens on the showcase (StoreShowcase.h), with
         // the creator sign-up at the top. Its "Creator details" opens the
-        // creators page (logo, email, Instagram, the WhatsApp group, the beta's
-        // end date); the back button returns to the showcase. The online pack
+        // creators page (logo, email, Instagram, the WhatsApp
+        // group); the back button returns to the showcase. The online pack
         // store is not in this build.
         creatorsTab = std::make_unique<creators::CreatorsTab> (juce::JUCEApplication::getInstance() != nullptr
                                                                    ? juce::JUCEApplication::getInstance()->getApplicationVersion() : juce::String());
@@ -8891,7 +8813,7 @@ public:
         storeView.addChildComponent (*mySongsPanel);
         storeAccountButton.setButtonText ("Your library");
         storeAccountButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7c5cff));
-        storeAccountButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
+        storeAccountButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
         storeAccountButton.onClick = [this] { showStorePage (StorePage::mySongs); };
         storeView.addAndMakeVisible (storeAccountButton);
         storeClient.addSessionListener ([safe = juce::Component::SafePointer<SessionComponent> (this)]
@@ -10124,6 +10046,42 @@ public:
     void snapshotNav (int position)
     {
         if (juce::isPositiveAndBelow (position, navButtons.size()) && navButtons[position]->onClick) navButtons[position]->onClick();
+    }
+
+    /** --snapshot --demo: rows filled with made-up loops, so the pictures show
+        loaded and playing decks. Silent, and it never touches the open
+        project: the demo points at a file of its own and is not saved. */
+    void snapshotDemo (const juce::File& folder)
+    {
+        currentProjectFile = folder.getChildFile ("demo.perform");
+        saveHandledOnExit = true;
+        mixer.setMasterGain (0.0f);
+        static const char* names[] = { "Drums", "Bass", "Keys", "Choir", "Shaker", "Organ", "Guitar", "Strings" };
+        for (int n = 0; n < 8; ++n)
+        {
+            const double sr = 44100.0;
+            const int total = (int) (sr * 4.0);   // two bars of 4/4 at 120
+            juce::AudioBuffer<float> audio (1, total);
+            const int step = (int) (sr * (n % 3 == 0 ? 0.5 : n % 3 == 1 ? 1.0 : 0.25));
+            for (int i = 0; i < total; ++i)
+            {
+                const double t = (double) (i % step) / sr;
+                audio.setSample (0, i, (float) (0.8 * std::exp (-t * (2.0 + n)) * std::sin (juce::MathConstants<double>::twoPi * (70.0 + 45.0 * n) * t)));
+            }
+            const auto file = folder.getChildFile (juce::String (names[n]) + ".wav");
+            file.deleteFile();
+            {
+                std::unique_ptr<juce::OutputStream> out = file.createOutputStream();
+                if (out == nullptr) continue;
+                juce::WavAudioFormat wav;
+                auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (1).withBitsPerSample (16));
+                if (writer == nullptr) continue;
+                writer->writeFromAudioSampleBuffer (audio, 0, total);
+            }
+            ezloop::LoopDialog::Choice c;
+            c.bpm = 120.0;
+            addLoopToRow (flatDeckIndexForSlot (n < 4 ? 0 : n - 3), n < 4 ? n : n % 4, file, c, {});
+        }
     }
 
     //-- the computer's side of the remote --------------------------------------
@@ -16764,51 +16722,9 @@ public:
 
     void releaseResources() override {}
 
-    //== ui ===================================================================
-    // Visual-polish pass (LoopLab reference): the reference's body background
-    // is a radial gradient plus two soft blurred colour blobs, not a flat
-    // fill -- gives the whole app a sense of depth even where nothing else
-    // is drawn. Rendered ONCE into a cached Image sized to the current
-    // bounds (called from resized(), not paint()) -- same "compute once,
-    // paint only reads" convention DeckCard's own peak cache already
-    // established, since redoing a multi-gradient fill of the full window
-    // every repaint would be wasteful for something that never changes
-    // shape between resizes. ColourGradient's own radial falloff to fully
-    // transparent stands in for a real gaussian blur (JUCE has no cheap one
-    // for an arbitrary fill) -- the same "approximate a blur with a
-    // gradient" idea SceneButton/DeckCard's own glow already uses at a much
-    // smaller scale.
-    void rebuildBackgroundImageIfNeeded()
-    {
-        const int w = juce::jmax (1, getWidth());
-        const int h = juce::jmax (1, getHeight());
-        if (backgroundImage.isValid() && backgroundImage.getWidth() == w && backgroundImage.getHeight() == h)
-            return;
-
-        backgroundImage = juce::Image (juce::Image::ARGB, w, h, true);
-        juce::Graphics g (backgroundImage);
-
-        juce::ColourGradient base (juce::Colour (0xff141426), (float) w * 0.5f, (float) h * -0.10f,
-                                    juce::Colour (0xff0a0a12), (float) w * 0.5f, (float) h * 0.7f, true);
-        g.setGradientFill (base);
-        g.fillAll();
-
-        auto blob = [&] (float cxFrac, float cyFrac, float radiusFrac, juce::Colour c)
-        {
-            const float cx = (float) w * cxFrac, cy = (float) h * cyFrac;
-            const float r  = (float) juce::jmax (w, h) * radiusFrac;
-            juce::ColourGradient grad (c, cx, cy, c.withAlpha (0.0f), cx + r, cy, true);
-            g.setGradientFill (grad);
-            g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
-        };
-        blob (0.14f, -0.05f, 0.42f, juce::Colour (0xff7c5cff).withAlpha (0.10f));   // kIndigo, top-left
-        blob (0.90f, 1.05f,  0.40f, juce::Colour (0xffd946ef).withAlpha (0.07f));   // magenta, bottom-right
-    }
-
     void paint (juce::Graphics& g) override
     {
-        rebuildBackgroundImageIfNeeded();
-        g.drawImageAt (backgroundImage, 0, 0);
+        ezglass::backdrop (g, *this);   // the one light behind every pane (Glass.h)
 
         // UI_SPEC_PERFORM.md §2.1: one merged 56px header row -- nav tabs are
         // real components positioned in resized(), everything else here is
@@ -16820,10 +16736,8 @@ public:
         auto full = getLocalBounds();
 
         auto headerArea = full.removeFromTop (kHeaderHeight);
-        g.setColour (juce::Colour (performlive::kCard));
-        g.fillRect (headerArea);
-        g.setColour (juce::Colour (performlive::kBorder));
-        g.fillRect (headerArea.removeFromBottom (1));
+        ezglass::bar (g, headerArea);
+        headerArea.removeFromBottom (1);
 
         auto headerContent = headerArea.reduced (16, 0);
 
@@ -16935,8 +16849,7 @@ public:
             // (see timerCallback()), masterTempo.bpm/viewedSignature/
             // projectSelector.getText() are the same live state everything
             // else in the UI already reads.
-            g.setColour (juce::Colour (performlive::kShellBg));
-            g.fillRect (statusBarArea);
+            ezglass::bar (g, statusBarArea, false);
             auto statusContent = statusBarArea.reduced (16, 0);
 
             // SPEC_STATUSBAR_MOJIBAKE.md: the raw "\xc2\xb7" byte literals
@@ -16954,7 +16867,7 @@ public:
             auto meterArea = statusContent.removeFromRight (60).reduced (0, 9);
             g.drawText (statusLine, statusContent, juce::Justification::centredLeft, true);
 
-            g.setColour (juce::Colour (performlive::kBorder));
+            g.setColour (juce::Colours::white.withAlpha (0.22f));
             g.drawRect (meterArea, 1);
             auto meterFill = meterArea.reduced (1).withWidth (juce::roundToInt (
                 (float) (meterArea.getWidth() - 2) * juce::jlimit (0.0, 1.0, lastCpuUsagePercent / 100.0)));
@@ -17010,8 +16923,6 @@ public:
             toast.setBounds (juce::jmax (8, getWidth() / 2 - 180), getHeight() - 90, juce::jmin (360, getWidth() - 16), 40);
             return;
         }
-        rebuildBackgroundImageIfNeeded();
-
         auto full = getLocalBounds();
 
         // ---- Header (§2.1), 56px, shared chrome across every view ----
@@ -17616,7 +17527,6 @@ private:
     BpmReadout bpmReadout;
     juce::Slider outputVolumeSlider;   // moved to the header this step (§2.1's "Master volume") -- see resized()
     juce::Image  logoImage;   // SPEC_PERFORM_V2 GROUP E -- see constructor/paint(); invalid (default) until the owner supplies logo.png
-    juce::Image  backgroundImage;   // Visual-polish pass -- see rebuildBackgroundImageIfNeeded()'s own comment
     juce::ComboBox projectSelector;    // §2.1 -- single honest placeholder entry, no real multi-project system exists
     double lastCpuUsagePercent { 0.0 };   // §2.6 status bar -- real value from deviceManager, refreshed on the 15Hz timer
 
@@ -19477,7 +19387,7 @@ public:
         remote.close();
     }
 
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0c0d1a)); }
+    void paint (juce::Graphics& g) override { ezglass::backdrop (g, *this); }
 
     void resized() override
     {
@@ -19831,6 +19741,14 @@ public:
             steps.push_back ({ pre + "playback", [s] { s->snapshotNav (5); s->snapshotNav (1); } });
             steps.push_back ({ pre + "store",    [s] { s->snapshotNav (3); } });
             steps.push_back ({ pre + "perform-again", [s] { s->snapshotNav (0); } });
+        }
+        if (juce::JUCEApplication::getCommandLineParameters().contains ("--demo"))
+        {
+            steps.clear();
+            const juce::String pre = shell == nullptr ? "demo-" : ezphone::forceUpright() ? "demo-upright-" : "demo-phone-";
+            steps.push_back ({ pre + "loaded",  [this, s] { s->snapshotDemo (folder); } });
+            steps.push_back ({ pre + "playing", [s] { ezphone::Command c; c.name = "play"; s->phoneCommand (c); } });
+            if (shell == nullptr) steps.push_back ({ pre + "mixer", [s] { s->snapshotNav (5); } });
         }
         startTimer (3500);   // the project and its sounds load first
     }
@@ -20763,7 +20681,7 @@ public:
     // folder, file names -- deliberately stay EzPlay so nothing on disk
     // (recent-projects MRU, logs) is orphaned by the rename.
     const juce::String getApplicationName() override    { return "PerformLive"; }
-    const juce::String getApplicationVersion() override  { return "0.6.0"; }
+    const juce::String getApplicationVersion() override  { return "1.0.0"; }
     // Session bug report: multiple EzPlay.exe processes running at once were
     // repeatedly found autosaving over the SAME ezplay_project.json/
     // .autosave.json independently of each other, corrupting the project
@@ -21085,16 +21003,6 @@ public:
             return;
         }
 
-        if (commandLine.contains ("--selftest-beta"))
-        {
-            std::printf ("Beta end-date self-test (compile-date parsing, end date, fail-closed)\n");
-            const bool ok = performbeta::runSelfTest();
-            std::printf ("\n%s\n", ok ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED");
-            setApplicationReturnValue (ok ? 0 : 1);
-            quit();
-            return;
-        }
-
         // Loop packs (Stephen's manifest, section 4b): slot "loop", each loop
         // with its own id, name, bpm, key and metre; songs stay ten slots.
         if (commandLine.contains ("--selftest-store"))
@@ -21240,20 +21148,7 @@ public:
         performLookAndFeel = std::make_unique<PerformLookAndFeel>();
         juce::LookAndFeel::setDefaultLookAndFeel (performLookAndFeel.get());
 
-        // The beta ends on a fixed date (Beta.h). From then on the app opens only
-        // a notice saying so -- never the performance window, and never an audio
-        // engine half-started behind it. --simulate-beta-ended shows the same
-        // notice without touching the system clock, so it can be checked.
-        const auto betaEndsAt = performbeta::expiry();
-        if (commandLine.contains ("--simulate-beta-ended")
-             || performbeta::hasEnded (juce::Time::getCurrentTime(), betaEndsAt))
-        {
-            juce::Logger::writeToLog ("Beta ended " + performbeta::dateText (betaEndsAt) + " -- showing the end-of-beta notice");
-            expiredWindow = std::make_unique<creators::BetaEndedWindow> (betaEndsAt);
-            return;
-        }
-
-        mainWindow.reset (new MainWindow (performbeta::kLabel));
+        mainWindow.reset (new MainWindow ("PerformLive"));
         if (commandLine.contains ("--snapshot")) snapshotRun = std::make_unique<SnapshotRun> (*mainWindow->getContentComponent());
         juce::Logger::writeToLog ("Startup: main window created at " + juce::String ((juce::int64) (juce::Time::getMillisecondCounter() - appStartMs)) + " ms since the process started");
 
@@ -21296,7 +21191,6 @@ public:
         if (cliScan != nullptr) cliScan->stopThread (5000);
         juce::Logger::writeToLog ("PerformLive shutting down cleanly");
         mainWindow = nullptr;
-        expiredWindow = nullptr;
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         performLookAndFeel.reset();
         juce::Logger::setCurrentLogger (nullptr);
@@ -21318,7 +21212,6 @@ private:
     std::unique_ptr<MainWindow> mainWindow;
     std::unique_ptr<SnapshotRun> snapshotRun;   // --snapshot
     std::unique_ptr<RemoteSelfTest> remoteSelfTest;   // --selftest-remote
-    std::unique_ptr<creators::BetaEndedWindow> expiredWindow;   // shown instead of mainWindow once the beta has ended
     std::unique_ptr<PerformLookAndFeel> performLookAndFeel;   // app-wide font stack -- see its class comment
     std::unique_ptr<juce::FileLogger> fileLogger;
     const juce::uint32 appStartMs { juce::Time::getMillisecondCounter() };   // startup timing in the log

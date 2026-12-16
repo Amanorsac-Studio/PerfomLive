@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(EzPlay VERSION 0.6.0)
+project(EzPlay VERSION 1.0.0)
 
 # Must be set BEFORE JUCE is added: FindWebView2 runs while JUCE's own targets
 # are being created, not when ours is. Windows only (the WEB tab's browser).

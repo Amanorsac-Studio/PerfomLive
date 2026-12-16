@@ -5,7 +5,7 @@
      then Gradle). Windows, Mac, iPad and iPhone stay on CMakeLists.txt; keep the
      source list and defines here in step with it. Fonts and art are compiled in
      as BinaryData (Android has no folder beside the app): ProductPaths.h. -->
-<JUCERPROJECT id="kWajeo" name="PerformLive" projectType="guiapp" version="0.6.0"
+<JUCERPROJECT id="kWajeo" name="PerformLive" projectType="guiapp" version="1.0.0"
               companyName="Amanorsac Studio" bundleIdentifier="com.amanorsac.performlive"
               jucerFormatVersion="1" cppLanguageStandard="20" displaySplashScreen="0"
               defines="JUCE_WEB_BROWSER=1&#10;JUCE_PLUGINHOST_VST=0&#10;JUCE_PLUGINHOST_VST3=0&#10;JUCE_USE_CURL=0&#10;JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1">

@@ -16,6 +16,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 #include "AmanorsacStore.h"
 #include "StoreShowcase.h"   // ezstore::tokens
 
@@ -171,7 +172,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (ground);
+        ezglass::backdrop (g, *this);
         const bool quiet = status.startsWith ("Nothing") || status.startsWith ("Checking") || status.startsWith ("Signing");
 
         if (! client.isSignedIn())
@@ -180,10 +181,7 @@ public:
             const auto cf = cardArea.toFloat();
             g.setColour (indigo.withAlpha (0.07f));
             g.fillRoundedRectangle (cf.expanded (18.0f), 32.0f);
-            g.setColour (card);
-            g.fillRoundedRectangle (cf, 16.0f);
-            g.setColour (border);
-            g.drawRoundedRectangle (cf.reduced (0.5f), 16.0f, 1.0f);
+            ezglass::pane (g, cf, 16.0f);
 
             auto r = cardArea.reduced (32, 28);
             // the studio's mark sits on black, the one ground it is allowed on
@@ -292,8 +290,7 @@ private:
         void paint (juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat();
-            g.setColour (card); g.fillRoundedRectangle (r, 10.0f);
-            g.setColour (border); g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+            ezglass::pane (g, r, 10.0f);
             auto t = getLocalBounds().reduced (16, 10);
             t.removeFromRight (item.installed ? 236 : 116);
             g.setColour (bright);

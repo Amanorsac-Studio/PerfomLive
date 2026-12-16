@@ -1,6 +1,6 @@
-PERFORMLIVE BETA (Testing)
+PerformLive
 
-This is a free test build of PerformLive from Amanorsac Studio.
+PerformLive is made by Amanorsac Studio.
 
 Your use of PerformLive is covered by the Amanorsac Studio End User
 Licence Agreement and Terms of Service, published at:
@@ -12,14 +12,12 @@ Privacy Policy:
 
     https://amanorsac.studio/privacy
 
-About this beta
+About this version
 
-  - It is a test build and may contain faults. Keep your own copies of
-    anything important.
-  - It stops opening on a fixed date. The installer's last page and the
-    STORE page inside the app both show that date.
-  - There is no licence key and no account. PerformLive goes online only
-    when you use the WEB tab's browser or open a link on the STORE page.
+  - Keep your own copies of anything important.
+  - There is no licence key. You need an Amanorsac Studio account only to
+    use the STORE. PerformLive goes online for the STORE and for the WEB
+    tab's browser.
   - No sounds are included. The app opens empty.
 
 By continuing, you accept the licence agreement published at the

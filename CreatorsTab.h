@@ -1,11 +1,9 @@
 // ============================================================================
-//  CreatorsTab.h -- the STORE page for the public beta, and the window that
-//  replaces the app once the beta has ended.
+//  CreatorsTab.h -- the creators page, opened from the STORE.
 //
-//  The online pack store is not in this build: STORE opens on a preview
-//  catalogue (StoreShowcase.h) and this page, which tells people who make
-//  loops and stems how to become a creator: the studio lockup, the contacts
-//  the owner gave for it, and the QR code for the creators' WhatsApp group.
+//  It tells people who make loops and stems how to become a creator: the
+//  studio lockup, the contacts the owner gave for it, and the QR code for the
+//  creators' WhatsApp group.
 //
 //  The links hand off to the operating system's own mail app and browser, and
 //  every address they hand over is a compiled-in constant -- never text read
@@ -19,7 +17,7 @@
 #pragma once
 
 #include <JuceHeader.h>
-#include "Beta.h"
+#include "Glass.h"
 #include "UiArt.h"
 
 namespace creators
@@ -39,7 +37,6 @@ namespace tone
     inline const juce::Colour link   { 0xffa08bffu };   // focus violet: legible on the card, unlike the darker accent
     inline const juce::Colour text   { 0xfff2f0ffu };
     inline const juce::Colour dim    { 0xffa3a6ccu };
-    inline const juce::Colour beta   { 0xffffc933u };
 }
 
 //==============================================================================
@@ -95,7 +92,7 @@ class CreatorsTab : public juce::Component
 {
 public:
     explicit CreatorsTab (juce::String versionIn)
-        : version (std::move (versionIn)), endsAt (performbeta::expiry())
+        : version (std::move (versionIn))
     {
         setTitle ("Store");
         for (auto* link : { &emailLink, &instagramLink, &legalLink, &privacyLink })
@@ -104,38 +101,21 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (tone::ground);
+        ezglass::backdrop (g, *this);
 
         // ---- header band, matching the other full views -----------------------
         auto header = getLocalBounds().removeFromTop (kHeaderHeight);
-        g.setColour (tone::card);
-        g.fillRect (header);
-        g.setColour (tone::border);
-        g.fillRect (header.removeFromBottom (1));
+        ezglass::bar (g, header);
 
         auto h = getLocalBounds().removeFromTop (kHeaderHeight).reduced (24, 0);
         g.setColour (tone::text);
         g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
         g.drawText ("STORE", h.removeFromLeft (120), juce::Justification::centredLeft, false);
 
-        const juce::String chip (performbeta::kLabel);
-        const juce::Font chipFont (juce::FontOptions (12.0f, juce::Font::bold));
-        const int chipW = juce::GlyphArrangement::getStringWidthInt (chipFont, chip) + 28;
-        const auto chipR = h.removeFromRight (chipW).withSizeKeepingCentre (chipW, 28).toFloat();
-        g.setColour (tone::beta.withAlpha (0.14f));
-        g.fillRoundedRectangle (chipR, 14.0f);
-        g.setColour (tone::beta);
-        g.drawRoundedRectangle (chipR.reduced (0.5f), 14.0f, 1.0f);
-        g.setFont (chipFont);
-        g.drawText (chip, chipR, juce::Justification::centred, false);
-
         // ---- cards ------------------------------------------------------------
         for (const auto& card : { pitchCard, qrCard })
         {
-            g.setColour (tone::card);
-            g.fillRoundedRectangle (card.toFloat(), 10.0f);
-            g.setColour (tone::border);
-            g.drawRoundedRectangle (card.toFloat().reduced (0.5f), 10.0f, 1.0f);
+            ezglass::pane (g, card.toFloat(), 12.0f);
         }
 
         // ---- the pitch --------------------------------------------------------
@@ -179,15 +159,14 @@ public:
         g.drawFittedText ("Scan with WhatsApp to join the Perform Live Creators group",
                           caption, juce::Justification::centred, 2);
 
-        // ---- footer: what this build is, and when it stops --------------------
+        // ---- footer: what this build is ----------------------------------------
         auto f = footer;
         g.setColour (tone::border);
         g.fillRect (f.removeFromTop (1));
         g.setColour (tone::dim);
         g.setFont (juce::FontOptions (13.0f));
         const juce::String dot (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
-        g.drawText (juce::String (performbeta::kLabel) + dot + "Version " + version + dot
-                        + "You can use this beta until " + performbeta::dateText (performbeta::lastDay (endsAt)) + ".",
+        g.drawText ("PerformLive" + dot + "Version " + version,
                     f.reduced (24, 0).withTrimmedRight (220), juce::Justification::centredLeft, true);
     }
 
@@ -234,7 +213,6 @@ private:
     static constexpr int kContactLabelWidth = 110;
 
     juce::String version;
-    juce::Time   endsAt;
 
     LinkButton emailLink     { kEmail,     juce::String ("mailto:") + kEmail, "Email amanorsac@gmail.com" };
     LinkButton instagramLink { kInstagram, kInstagramUrl,                     "Instagram, studioamanorsac" };
@@ -244,94 +222,6 @@ private:
     juce::Rectangle<int> pitchCard, qrCard, footer, emailRow, instagramRow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CreatorsTab)
-};
-
-//==============================================================================
-/** What opens instead of the app once the beta has ended. Says what happened
-    and what to do, keeps nothing half-running behind it, and quits cleanly. */
-class BetaEndedContent : public juce::Component
-{
-public:
-    explicit BetaEndedContent (juce::Time endsAtIn) : endsAt (endsAtIn)
-    {
-        quitButton.setButtonText ("Quit");
-        quitButton.setTitle ("Quit PerformLive");
-        quitButton.onClick = []
-        {
-            if (auto* app = juce::JUCEApplicationBase::getInstance())
-                app->systemRequestedQuit();
-        };
-        addAndMakeVisible (quitButton);
-        addAndMakeVisible (emailLink);
-        setSize (600, 430);
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (tone::ground);
-        auto r = getLocalBounds().reduced (32, 28);
-
-        auto logoBox = r.removeFromTop (120);
-        g.setColour (juce::Colours::black);
-        g.fillRoundedRectangle (logoBox.toFloat(), 8.0f);
-        if (const auto& logo = performart::amanorsacLogo(); logo.isValid())
-            g.drawImage (logo, logoBox.reduced (6).toFloat(),
-                         juce::RectanglePlacement (juce::RectanglePlacement::centred));
-
-        r.removeFromTop (22);
-        g.setColour (tone::text);
-        g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-        g.drawText ("This beta has ended", r.removeFromTop (32), juce::Justification::centredLeft, false);
-
-        r.removeFromTop (8);
-        g.setColour (tone::dim);
-        g.setFont (juce::FontOptions (15.0f));
-        g.drawFittedText (juce::String (performbeta::kLabel) + " stopped working on " + performbeta::dateText (endsAt)
-                              + ". Your projects and library are still on this computer. "
-                                "Email us for the next version.",
-                          r.removeFromTop (72), juce::Justification::topLeft, 4, 1.0f);
-    }
-
-    void resized() override
-    {
-        auto bottom = getLocalBounds().reduced (32, 28).removeFromBottom (40);
-        quitButton.setBounds (bottom.removeFromRight (110));
-        emailLink.setBounds (bottom.removeFromLeft (emailLink.idealWidth()));
-    }
-
-private:
-    juce::Time       endsAt;
-    juce::TextButton quitButton;
-    LinkButton       emailLink { kEmail, juce::String ("mailto:") + kEmail, "Email amanorsac@gmail.com" };
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BetaEndedContent)
-};
-
-class BetaEndedWindow : public juce::DocumentWindow
-{
-public:
-    explicit BetaEndedWindow (juce::Time endsAt)
-        : juce::DocumentWindow (performbeta::kLabel, tone::ground, juce::DocumentWindow::closeButton)
-    {
-        setUsingNativeTitleBar (true);
-        setContentOwned (new BetaEndedContent (endsAt), true);
-       #if JUCE_IOS || JUCE_ANDROID
-        setFullScreen (true);
-       #else
-        setResizable (false, false);
-        centreWithSize (getWidth(), getHeight());
-       #endif
-        setVisible (true);
-    }
-
-    void closeButtonPressed() override
-    {
-        if (auto* app = juce::JUCEApplicationBase::getInstance())
-            app->systemRequestedQuit();
-    }
-
-private:
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BetaEndedWindow)
 };
 
 } // namespace creators

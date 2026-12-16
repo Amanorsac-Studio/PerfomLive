@@ -79,7 +79,7 @@ inline const juce::Image& creatorsQr()
 }
 
 /** The Amanorsac Studio lockup, on black -- the only background the Master
-    Standard allows it on. STORE page and end-of-beta notice. */
+    Standard allows it on. Creators page. */
 inline const juce::Image& amanorsacLogo() { static juce::Image i = loadImage ("amanorsac-logo.jpg"); return i; }
 
 } // namespace performart

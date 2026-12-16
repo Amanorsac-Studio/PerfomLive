@@ -16,6 +16,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 #include <map>
 #include <set>
 #include "SongsLibrary.h"
@@ -87,7 +88,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff0c0c17));
+        ezglass::backdrop (g, *this);
         auto r = getLocalBounds();
         auto top = r.removeFromTop (34);
         g.setColour (juce::Colour (0xffa3a6cc));
@@ -183,10 +184,9 @@ private:
         {
             auto a = getLocalBounds().toFloat();
             if (song.archived) g.setOpacity (0.55f);
-            g.setColour (playing ? juce::Colour (0xff1e1e36) : isMouseOver (true) ? juce::Colour (0xff1a1a30) : juce::Colour (0xff151527));
-            g.fillRoundedRectangle (a, 8.0f);
-            g.setColour (playing ? juce::Colour (0xff7c5cff) : juce::Colour (0xff2b2b4d));
-            g.drawRoundedRectangle (a.reduced (0.5f), 8.0f, 1.0f);
+            const juce::Colour indigo (0xff7c5cff);
+            ezglass::pane (g, a, 10.0f, playing ? indigo.withAlpha (0.14f) : juce::Colours::transparentBlack, isMouseOver (true),
+                           playing ? indigo : juce::Colours::transparentBlack);
             auto r = getLocalBounds().reduced (10, 8);
             auto art = r.removeFromLeft (r.getHeight()).toFloat();
             const auto img = browser.coverFor (song);

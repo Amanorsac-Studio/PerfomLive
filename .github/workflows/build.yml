@@ -1,6 +1,6 @@
 name: Build
 
-# Windows, Mac, iPhone/iPad and Android builds of PERFORMLIVE BETA (Testing), on every push.
+# Windows, Mac, iPhone/iPad and Android builds of PerformLive, on every push.
 #
 #   windows -- the Inno Setup installer. Steinberg's ASIO SDK and Microsoft's
 #              WebView2 SDK are downloaded from their publishers during the
@@ -101,7 +101,7 @@ jobs:
       - name: In-app self-tests
         run: |
           $exe = "build_release/EzPlay_artefacts/Release/PerformLive.exe"
-          foreach ($suite in "beta", "persistence", "library", "importer") {
+          foreach ($suite in "persistence", "library", "importer") {
             $out  = & $exe "--selftest-$suite" 2>&1 | Out-String
             $pass = ([regex]::Matches($out, '\[PASS\]')).Count
             $fail = ([regex]::Matches($out, '\[FAIL\]')).Count
@@ -294,7 +294,7 @@ jobs:
           for f in fonts/Inter-Regular.ttf fonts/SpaceGrotesk-Bold.ttf art/creators-qr.jpg art/amanorsac-logo.jpg art/dial-face.png logo.png; do
             test -f "$APP/Contents/Resources/$f" || { echo "::error::$f is missing from Contents/Resources"; exit 1; }
           done
-          for suite in beta persistence library importer; do
+          for suite in persistence library importer; do
             if perl -e 'alarm 180; exec @ARGV' "$APP/Contents/MacOS/PerformLive" --selftest-$suite > "self_$suite.log" 2>&1; then
               echo "--selftest-$suite: PASS ($(grep -c '\[PASS\]' "self_$suite.log") checks)"
             else

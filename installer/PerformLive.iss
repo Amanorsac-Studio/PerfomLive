@@ -1,19 +1,19 @@
 ; ============================================================================
-;  PerformLive.iss -- the PerformLive beta installer (Inno Setup 6.7).
+;  PerformLive.iss -- the PerformLive installer (Inno Setup 6.7).
 ;
 ;  Built by package_release.ps1, which passes every value that changes per
 ;  build: /DAppVersion /DStageDir /DIconFile /DWizardImage /DWizardSmall
-;  /DLastDay /DLicenceFile. Written against the studio's Installer & Packaging
+;  /DLicenceFile. Written against the studio's Installer & Packaging
 ;  Standard; the P-numbers below are its requirements.
 ;
-;  Unsigned: this is a test build (P31 is deliberately open for the beta).
+;  Unsigned until the studio has a Windows certificate (P31 is open).
 ; ============================================================================
 #ifndef AppVersion
   #error Build this with package_release.ps1, which supplies the version and paths
 #endif
 
 #define AppName   "PerformLive"
-#define AppLabel  "PERFORMLIVE BETA (Testing)"
+#define AppLabel  "PerformLive"
 #define Publisher "Amanorsac Studio"
 
 [Setup]
@@ -72,7 +72,7 @@ LicenseLabel3=Please read the following licence. You must accept it before conti
 LicenseAccepted=I &accept the licence agreement
 LicenseNotAccepted=I &do not accept the licence agreement
 WelcomeLabel1=Welcome to {#AppLabel}
-WelcomeLabel2=This installs {#AppName} {#AppVersion} from {#Publisher}: a stage instrument for running stems, loops, pads and a click live.%n%nThis is a free test build. There is no licence key and no account. It goes online only when you use the WEB tab or open a link on the STORE page. You can use it until {#LastDay}.%n%nNo sounds are included. The app opens empty.
+WelcomeLabel2=This installs {#AppName} {#AppVersion} from {#Publisher}: a stage instrument for running stems, loops, pads and a click live.%n%nThere is no licence key. You need an Amanorsac Studio account only to use the STORE. It goes online for the STORE and for the WEB tab.%n%nNo sounds are included. The app opens empty.
 
 [Types]
 Name: "full"; Description: "{#AppName}"; Flags: iscustom
@@ -147,7 +147,7 @@ begin
     exit;
 
   WizardForm.FinishedLabel.Caption :=
-    'PerformLive is installed. You can use this beta until {#LastDay}.' + #13#10 + #13#10 +
+    'PerformLive is installed. ' + #13#10 + #13#10 +
     'It opens empty, so bring your own stems, loops and pads. To sell your own, open the STORE page in the app.';
   WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
 

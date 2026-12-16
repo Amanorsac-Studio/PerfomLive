@@ -1,5 +1,5 @@
 # ============================================================================
-#  package_release.ps1 -- builds the PerformLive beta installer.
+#  package_release.ps1 -- builds the PerformLive installer.
 #
 #      powershell -ExecutionPolicy Bypass -File package_release.ps1
 #
@@ -10,7 +10,7 @@
 #  reads, and the script refuses to run if Main.cpp reports anything else --
 #  the filename, the installer and the app cannot disagree (Build Standard B34).
 #
-#  Needs Inno Setup 6 (ISCC.exe). Unsigned: this is a test build.
+#  Needs Inno Setup 6 (ISCC.exe). Unsigned until there is a Windows certificate.
 # ============================================================================
 param([switch]$SkipBuild)
 $ErrorActionPreference = "Stop"
@@ -48,14 +48,6 @@ if (-not $SkipBuild) {
 }
 if (-not (Test-Path $exe)) { throw "No Release exe at $exe" }
 
-# The same end date Beta.h computes: local midnight, 30 days after its fixed
-# kReleaseDate. Read from Beta.h so the installer can never disagree with the app.
-$betaText = Get-Content (Join-Path $repo "Beta.h") -Raw
-if ($betaText -notmatch 'kReleaseDate = "([A-Z][a-z]{2}) +(\d{1,2}) (\d{4})"') { throw "Beta.h has no kReleaseDate in the expected form" }
-$release = [datetime]::ParseExact("$($Matches[1]) $($Matches[2]) $($Matches[3])", "MMM d yyyy", [Globalization.CultureInfo]::InvariantCulture)
-$endsAt  = $release.Date.AddDays(30)
-$lastDay = $endsAt.AddDays(-1).ToString("d MMMM yyyy", [Globalization.CultureInfo]::GetCultureInfo("en-GB"))
-
 # ---- stage exactly what gets installed ---------------------------------------
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage "fonts"), (Join-Path $stage "art") | Out-Null
@@ -67,7 +59,7 @@ Get-ChildItem (Join-Path $repo "art") -File | Where-Object { $_.Extension -in ".
   ForEach-Object { Copy-Item $_.FullName (Join-Path $stage "art") }
 Copy-Item (Join-Path $repo "logo.png") $stage
 
-$readme = (Get-Content (Join-Path $repo "installer\README.txt") -Raw).Replace("{{VERSION}}", $version).Replace("{{LAST_DAY}}", $lastDay)
+$readme = (Get-Content (Join-Path $repo "installer\README.txt") -Raw).Replace("{{VERSION}}", $version)
 if ($readme -match "\{\{") { throw "README.txt still contains a placeholder (B56)" }
 Set-Content -Path (Join-Path $stage "README.txt") -Value $readme -Encoding ascii
 
@@ -111,7 +103,7 @@ if (-not $icon) { throw "No icon.ico found under $build -- JUCE generates it dur
 # ---- compile the installer ----------------------------------------------------
 Write-Host "Compiling installer..." -ForegroundColor Cyan
 & $iscc /Q "/DAppVersion=$version" "/DStageDir=$stage" "/DIconFile=$($icon.FullName)" `
-        "/DWizardImage=$wizardImage" "/DWizardSmall=$wizardSmall" "/DLastDay=$lastDay" `
+        "/DWizardImage=$wizardImage" "/DWizardSmall=$wizardSmall" `
         "/DLicenceFile=$(Join-Path $repo 'installer\LICENCE.txt')" "/O$dist" `
         (Join-Path $repo "installer\PerformLive.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
@@ -124,5 +116,4 @@ Write-Host ""
 Write-Host "Built $($item.Name)" -ForegroundColor Green
 Write-Host ("  size:     {0:N0} bytes ({1:N1} MB)" -f $item.Length, ($item.Length / 1MB))
 Write-Host "  sha256:   $((Get-FileHash $installer -Algorithm SHA256).Hash)"
-Write-Host "  last day: $lastDay"
-Write-Host "  signed:   no (test build)"
+Write-Host "  signed:   no"

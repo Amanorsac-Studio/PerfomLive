@@ -3,9 +3,8 @@
 A stage instrument for running stems, loops, pads and a click live, by
 [Amanorsac Studio](https://amanorsac.studio).
 
-This repository builds **PERFORMLIVE BETA (Testing)** for Mac and iPad. The
-beta was released on 7 November 2026 and can be used until 6 December 2026.
-It opens empty: no sounds are included. It goes online only when you use the WEB tab's browser, or open a link on the STORE page.
+This repository builds **PerformLive** for Windows, Mac, iPhone, iPad and Android.
+It opens empty: no sounds are included. It goes online for the STORE and for the WEB tab's browser.
 
 ## Builds
 
@@ -13,7 +12,7 @@ It opens empty: no sounds are included. It goes online only when you use the WEB
 |---|---|---|
 | Mac | GitHub Actions, `.github/workflows/build.yml` | `PerformLive-<version>-macOS.pkg`, signed and notarised |
 | iPad | GitHub Actions, same workflow | TestFlight, plus simulator screenshots |
-| Windows | `package_release.ps1` on the studio machine (needs Steinberg's ASIO SDK) | `PerformLive-<version>-Windows.exe` |
+| Windows | GitHub Actions, same workflow, or `package_release.ps1` on the studio machine | `PerformLive-<version>-Windows.exe` |
 
 Clone with `git clone --recursive` so the `JUCE/` submodule (JUCE 9.0.0) comes too.
 

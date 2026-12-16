@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include "Glass.h"
 #include <cmath>
 #include <vector>
 
@@ -174,8 +175,10 @@ public:
         }
 
         // ---- fill ----------------------------------------------------------
-        g.setColour (fillColour());
-        g.fillRoundedRectangle (bounds, radius);
+        // an empty slot is a shallow recess; a loaded one is a pane with a
+        // breath of its deck's colour in it
+        if (state == State::empty) ezglass::well (g, bounds, radius, 0.16f);
+        else ezglass::pane (g, bounds, radius, state == State::disabled ? juce::Colours::transparentBlack : accent.withAlpha (0.055f));
 
         // a live card gets a faint wash of its own accent, so "playing" reads
         // from across a room and not just from the border
@@ -194,7 +197,7 @@ public:
             outline.addRoundedRectangle (bounds, radius);
             const float dashes[] { 4.0f, 3.0f };
             juce::PathStrokeType (1.0f).createDashedStroke (dashed, outline, dashes, 2);
-            g.setColour (juce::Colour (0xff2b2b4d));
+            g.setColour (juce::Colour (0xff41416c));
             g.strokePath (dashed, juce::PathStrokeType (1.0f));
         }
         else
@@ -205,8 +208,11 @@ public:
             // needs to read as distinctly more present than the thin 1px
             // deselected border, even though (unlike `live`) it has no wash
             // fill and no pulse.
-            g.setColour (borderColour());
-            g.drawRoundedRectangle (bounds, radius, (state == State::live || state == State::armed) ? 2.0f : 1.0f);
+            if (state == State::live || state == State::armed)   // otherwise the pane's own lit edge
+            {
+                g.setColour (borderColour());
+                g.drawRoundedRectangle (bounds, radius, 2.0f);
+            }
         }
 
         // ---- accent light-up (owner direction, replacing the earlier
@@ -297,7 +303,8 @@ public:
         g.drawText (clipName, textArea.removeFromTop (17),
                     juce::Justification::centredLeft, true);
 
-        g.setColour (juce::Colour (0xff6f7099));
+        // on a lit card the faint grey vanished into the colour behind it
+        g.setColour (state == State::live ? juce::Colours::white.withAlpha (0.82f) : juce::Colour (0xff8e90b8));
         // Visual-polish pass: monospace for the numeric readout, matching
         // BpmReadout's own convention (see its own comment).
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain)));
@@ -417,12 +424,6 @@ private:
         stopTimer();
         held = true;
         if (onMenu != nullptr) onMenu();
-    }
-
-    juce::Colour fillColour() const
-    {
-        if (state == State::empty) return juce::Colour (0xff0f0f1d);
-        return juce::Colour (0xff151527);
     }
 
     juce::Colour borderColour() const

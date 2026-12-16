@@ -39,6 +39,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 #include "DownloadManager.h"
 
 #include <functional>
@@ -574,11 +575,8 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff07070fu));
-        g.setColour (juce::Colour (0xff14162au));
-        g.fillRect (getLocalBounds().removeFromTop (kBarHeight));
-        g.setColour (juce::Colour (0xff2b2b4du));
-        g.fillRect (0, kBarHeight - 1, getWidth(), 1);
+        ezglass::backdrop (g, *this);
+        ezglass::bar (g, getLocalBounds().removeFromTop (kBarHeight));
 
         if (browser == nullptr)
         {

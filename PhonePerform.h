@@ -18,6 +18,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Glass.h"
 
 namespace ezphone
 {
@@ -265,7 +266,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         layout();
-        g.fillAll (bg());
+        ezglass::backdrop (g, *this);
 
         paintNav (g);
         if (currentTab != tabPerform)
@@ -386,8 +387,7 @@ public:
                 {
                     const bool sounding = row.on[c] && row.active && state.playing;
                     fill (g, r, row.on[c] ? col.withAlpha (sounding ? 0.55f : 0.26f) : cardColour(), 7.0f);
-                    g.setColour (row.on[c] ? col : border());
-                    g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 7.0f, sounding ? 1.6f : 1.0f);
+                    ezglass::rim (g, r.toFloat().reduced (0.5f), 7.0f, 1.0f, row.on[c] ? col : juce::Colours::transparentBlack, sounding ? 1.6f : 1.0f);
                     g.setColour (row.on[c] ? juce::Colours::white : dim().withAlpha (0.6f));
                     g.setFont (font (r.getHeight() < 34 ? 10.0f : 11.0f, true));
                     g.drawFittedText (row.name[c], r.reduced (3, 2), juce::Justification::centred, r.getHeight() < 34 ? 1 : 2, 0.8f);
@@ -404,8 +404,8 @@ public:
             }
             const auto r = launchRect[i];
             fill (g, r, cardColour(), 7.0f);
-            g.setColour (row.active ? green() : (row.queued ? amber() : border()));
-            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 7.0f, row.active || row.queued ? 1.6f : 1.0f);
+            ezglass::rim (g, r.toFloat().reduced (0.5f), 7.0f, 1.0f, row.active ? green() : (row.queued ? amber() : juce::Colours::transparentBlack),
+                          row.active || row.queued ? 1.6f : 1.0f);
             if (row.active) { g.setColour (green()); g.fillRoundedRectangle (juce::Rectangle<float> ((float) r.getX(), (float) r.getY() + 3.0f, 3.5f, (float) r.getHeight() - 6.0f), 1.5f); }
             g.setColour (juce::Colours::white);
             const bool shortRow = r.getHeight() < 38;
@@ -540,7 +540,6 @@ public:
 
 private:
     //-- look ------------------------------------------------------------------
-    static juce::Colour bg()         { return juce::Colour (0xff0c0d1a); }
     static juce::Colour cardColour() { return juce::Colour (0xff171829); }
     static juce::Colour border()     { return juce::Colour (0xff2c2e48); }
     static juce::Colour accent()     { return juce::Colour (0xff7c5cf5); }
@@ -549,10 +548,17 @@ private:
     static juce::Colour dim()        { return juce::Colour (0xffa3a6c2); }
     static juce::Font font (float h, bool bold = false) { return juce::Font (juce::FontOptions (h, bold ? juce::Font::bold : juce::Font::plain)); }
 
-    static void fill (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour c, float radius) { g.setColour (c); g.fillRoundedRectangle (r.toFloat(), radius); }
-    static void outline (juce::Graphics& g, juce::Rectangle<int> r, float radius) { g.setColour (border()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), radius, 1.0f); }
-    static void card (juce::Graphics& g, juce::Rectangle<int> r) { fill (g, r, juce::Colour (0xff11121f), 10.0f); outline (g, r, 10.0f); }
-    static void button (juce::Graphics& g, juce::Rectangle<int> r, bool on) { fill (g, r, on ? accent() : cardColour(), 7.0f); if (! on) outline (g, r, 7.0f); }
+    static void fill (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour c, float radius)
+    {
+        const auto f = r.toFloat();
+        // the app's card colour means "clear glass"; anything else is a colour with light on it
+        g.setColour (c == cardColour() ? juce::Colour (0xffc9c5ff).withAlpha (0.095f) : c);
+        g.fillRoundedRectangle (f, radius);
+        ezglass::sheen (g, f, radius, 0.85f);
+    }
+    static void outline (juce::Graphics& g, juce::Rectangle<int> r, float radius) { ezglass::rim (g, r.toFloat().reduced (0.5f), radius); }
+    static void card (juce::Graphics& g, juce::Rectangle<int> r) { ezglass::pane (g, r.toFloat(), 12.0f); }
+    static void button (juce::Graphics& g, juce::Rectangle<int> r, bool on) { ezglass::key (g, r.toFloat().reduced (0.5f), 9.0f, on ? accent() : cardColour(), false, false); }
     static void textButton (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& t, bool on, float size)
     {
         button (g, r, on);
@@ -650,10 +656,7 @@ private:
 
     void paintNav (juce::Graphics& g)
     {
-        g.setColour (juce::Colour (0xff0a0b16));
-        g.fillRect (nav);
-        g.setColour (border());
-        g.fillRect (nav.getX(), nav.getY(), nav.getWidth(), 1);
+        ezglass::bar (g, nav, false);
         static const char* names[5] = { "Perform", "Playback", "Library", "Mixer", "More" };
         for (int t = 0; t < 5; ++t)
         {
